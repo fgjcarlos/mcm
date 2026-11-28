@@ -67,6 +67,13 @@ Flags:
                          helper container. Default: $ALPINE_IMAGE
   --help                 Print this message and exit.
 
+Environment:
+  COMPOSE_FILE           Compose file(s) of the deployed stack, relative
+                         to the repository root (e.g.
+                         docker-compose.prod.yml). Default:
+                         docker-compose.yml. A volume this model does
+                         not declare fails the backup (issue #424).
+
 Output:
   <output.tar.gz>        Path to the archive to write. Use '-' for
                          stdout (used by tests); progress then goes
@@ -265,9 +272,12 @@ backup_mosquitto_data() {
 create_tmp_staging
 mkdir -p "${STAGING_DIR}/mcm" "${STAGING_DIR}/mosquitto"
 
-echo "backup.sh: resolving volumes …"
+echo "backup.sh: resolving volumes (COMPOSE_FILE=${COMPOSE_FILE:-docker-compose.yml}) …"
 MCM_VOLUME="$(mcm_data_volume)"
 MOSQ_VOLUME="$(mosquitto_config_volume)"
+if [ "$INCLUDE_BROKER_DATA" = true ]; then
+    MOSQ_DATA_VOLUME="$(mosquitto_data_volume)"
+fi
 echo "  MCM data volume      → $MCM_VOLUME"
 echo "  Mosquitto config vol → $MOSQ_VOLUME"
 
@@ -300,7 +310,6 @@ fi
 
 if [ "$INCLUDE_BROKER_DATA" = true ]; then
     echo "backup.sh: collecting broker persistence (--include-broker-data) …"
-    MOSQ_DATA_VOLUME="$(mosquitto_data_volume)"
     backup_mosquitto_data "$MOSQ_DATA_VOLUME"
 fi
 

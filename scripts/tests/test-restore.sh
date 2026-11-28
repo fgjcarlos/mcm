@@ -42,7 +42,14 @@ mkdir -p "$WORK/bin"
 cat > "$WORK/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 # compose ps lists the services named in FAKE_RUNNING_SERVICES (none by default);
-# volume ls prints nothing, i.e. no volumes listed.
+# volume ls prints nothing, i.e. no volumes listed. config --volumes lists
+# FAKE_COMPOSE_VOLUMES (the dev model by default); compose calls are logged
+# with the COMPOSE_FILE they saw (issue #424).
+if [ "$1" = "compose" ]; then
+    echo "COMPOSE_FILE=${COMPOSE_FILE:-} $*" >> "$DOCKER_LOG.compose"
+    [ "$2" = "config" ] && [ -n "${FAKE_COMPOSE_FAIL:-}" ] && exit 1
+    [ "$2" = "config" ] && printf '%s\n' ${FAKE_COMPOSE_VOLUMES-mcm_data mosquitto_config mosquitto_data mosquitto_logs}
+fi
 if [ "$1" != "run" ]; then
     [ "${2:-}" = "ps" ] && [ -n "${FAKE_RUNNING_SERVICES:-}" ] && printf '%s\n' $FAKE_RUNNING_SERVICES
     exit 0
@@ -90,6 +97,7 @@ make_archive() {
 # run_restore <archive name> [FAIL_DEST]; sets RC, output in $WORK/out|err.
 run_restore() {
     : > "$WORK/docker.log"
+    : > "$WORK/docker.log.compose"
     set +e
     PATH="$WORK/bin:$PATH" DOCKER_LOG="$WORK/docker.log" FAIL_DEST="${2:-}" FAKE_RUNNING_SERVICES="${FAKE_RUNNING_SERVICES:-}" \
         FAKE_BIN="$WORK/fakebin" FAKE_TABLES="${FAKE_TABLES:-3}" \
@@ -194,6 +202,41 @@ check "partial archive notes missing acl" out_has "restore.sh: no mosquitto/acl 
 check "partial archive notes missing mosquitto.conf" \
     out_has "restore.sh: no mosquitto/mosquitto.conf in archive; skipping"
 check "partial archive writes passwd" wrote passwd
+
+# Issue #424: volumes and running services are resolved against the
+# Compose file the operator names in COMPOSE_FILE.
+COMPOSE_FILE=docker-compose.prod.yml FAKE_RUNNING_SERVICES=mcm run_restore full
+check "COMPOSE_FILE with MCM running exits 2 (got $RC)" [ "$RC" -eq 2 ]
+check "COMPOSE_FILE reaches the volume model" \
+    grep -qxF "COMPOSE_FILE=docker-compose.prod.yml compose config --volumes" "$WORK/docker.log.compose"
+check "COMPOSE_FILE reaches the running-services check" \
+    grep -qxF "COMPOSE_FILE=docker-compose.prod.yml compose ps --status running --services" "$WORK/docker.log.compose"
+check "COMPOSE_FILE is reported" \
+    out_has "restore.sh: resolving volumes (COMPOSE_FILE=docker-compose.prod.yml) …"
+
+# A stack that does not declare mcm_data (the prod model) fails before
+# any volume is touched instead of restoring into an unused volume.
+COMPOSE_FILE=docker-compose.prod.yml FAKE_COMPOSE_VOLUMES="mosquitto_config mosquitto_logs mosquitto_data" run_restore full
+check "undeclared mcm_data exits 1 (got $RC)" [ "$RC" -eq 1 ]
+check "undeclared mcm_data is reported" \
+    err_has "lib-backup: volume mcm_data is not declared in the Compose model (COMPOSE_FILE=docker-compose.prod.yml); refusing to continue"
+check "undeclared mcm_data touches no volume" no_volume_writes
+check "undeclared mcm_data does not print SUCCESS" no_success
+
+# Broker persistence into a stack without mosquitto_data fails the same way.
+FAKE_COMPOSE_VOLUMES="mcm_data mosquitto_config" run_restore broker
+check "undeclared mosquitto_data exits 1 (got $RC)" [ "$RC" -eq 1 ]
+check "undeclared mosquitto_data is reported" \
+    err_has "lib-backup: volume mosquitto_data is not declared in the Compose model (COMPOSE_FILE=docker-compose.yml); refusing to continue"
+check "undeclared mosquitto_data touches no volume" no_volume_writes
+check "undeclared mosquitto_data does not print SUCCESS" no_success
+
+# An unreadable Compose model fails before any volume is touched.
+COMPOSE_FILE=missing.yml FAKE_COMPOSE_FAIL=1 run_restore full
+check "unreadable Compose model exits 1 (got $RC)" [ "$RC" -eq 1 ]
+check "unreadable Compose model is reported" \
+    err_has "lib-backup: cannot read the Compose model (COMPOSE_FILE=missing.yml)"
+check "unreadable Compose model touches no volume" no_volume_writes
 
 echo "test-restore: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

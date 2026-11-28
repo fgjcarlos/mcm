@@ -436,6 +436,18 @@ three defects the legacy Taskfile recipes had:
 - The legacy recipes hardcoded `mcm_mcm_data`; the new scripts
   resolve volumes via `docker compose --project-name volume ls`, so
   any `COMPOSE_PROJECT_NAME` works.
+
+Both scripts operate on the Compose model named by `COMPOSE_FILE`
+(relative paths are taken from the repository root; default
+`docker-compose.yml`). Point it at the stack that is actually deployed,
+for example `COMPOSE_FILE=docker-compose.prod.yml bash scripts/backup.sh …`;
+volume resolution and the running-services checks of the restore use
+that model (issue #424). When the model does not declare a volume the
+script needs (`mcm_data`, `mosquitto_config`, or `mosquitto_data` for
+broker persistence), the script exits 1 with
+`lib-backup: volume <key> is not declared in the Compose model (COMPOSE_FILE=<file>); refusing to continue`
+before writing anything. The bundled `docker-compose.prod.yml` declares
+no `mcm_data` volume, so both scripts refuse to run against it.
 - The legacy backup copied a live SQLite database without a consistent
   snapshot. The new backup uses `sqlite3 .backup` for a
   WAL-inclusive snapshot — no server downtime, no torn writes.
@@ -527,7 +539,8 @@ empty stack is the intended `--overwrite` case. The script:
    `-wal`/`-shm` sidecars and every other destination file stay
    untouched.
 4. Resolves the volumes via `docker compose --project-name volume ls`
-   and refuses to restore while `mcm` is running. When the archive
+   against the `COMPOSE_FILE` model (failing when a needed volume is
+   not declared there) and refuses to restore while `mcm` is running. When the archive
    holds broker persistence (`--include-broker-data`) it also refuses
    while `mosquitto` is running; stop it with
    `docker compose stop mosquitto` first. Both checks run before any
