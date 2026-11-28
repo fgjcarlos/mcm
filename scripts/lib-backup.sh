@@ -47,7 +47,12 @@ compose_project_name() {
 # match volumes that end with `_${key}` to be robust to project names
 # with hyphens (Compose replaces non-alphanumerics with underscores).
 #
-# Falls back to `<project>_<key>` when docker is unavailable — matching
+# Compose loads the file(s) named by $COMPOSE_FILE (relative paths are
+# taken from <repo-root>), else docker-compose.yml. A key the loaded model
+# does not declare fails (return 1) so callers stop before writing into a
+# volume the deployed stack never reads (issue #424).
+#
+# Falls back to `<project>_<key>` when no volume exists yet — matching
 # the standard prefix Compose uses for non-overridden projects.
 compose_volume_name() {
     local repo_root="${1:-$(pwd)}" volume_key="${2:?compose_volume_name requires volume key}"
@@ -56,6 +61,15 @@ compose_volume_name() {
 
     local resolved=""
     if command -v docker >/dev/null 2>&1; then
+        local declared
+        if ! declared="$(cd "$repo_root" && docker compose config --volumes 2>/dev/null)"; then
+            echo "lib-backup: cannot read the Compose model (COMPOSE_FILE=${COMPOSE_FILE:-docker-compose.yml})" >&2
+            return 1
+        fi
+        if ! printf '%s\n' "$declared" | grep -qx "$volume_key"; then
+            echo "lib-backup: volume ${volume_key} is not declared in the Compose model (COMPOSE_FILE=${COMPOSE_FILE:-docker-compose.yml}); refusing to continue" >&2
+            return 1
+        fi
         # `docker compose --project-name NAME volume ls` does not honour
         # `--format` across all compose v2 versions; fall back to plain
         # text parsing if needed.
@@ -67,7 +81,7 @@ compose_volume_name() {
 
     if [ -z "$resolved" ]; then
         resolved="${project_name}_${volume_key}"
-        echo "lib-backup: WARN docker unavailable; assuming volume name $resolved" >&2
+        echo "lib-backup: WARN no existing volume found; assuming volume name $resolved" >&2
     fi
     printf '%s\n' "$resolved"
 }

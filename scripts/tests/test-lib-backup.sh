@@ -81,7 +81,11 @@ test_compose_volume_name_default_suffix() {
     stub_dir="$(mktemp -d)"
     cat > "${stub_dir}/docker" <<'EOF'
 #!/usr/bin/env bash
-# Stub: print a predictable volume name regardless of args.
+# Stub: the model declares mcm_data; volume ls prints a predictable name.
+if [ "$1" = "compose" ] && [ "$2" = "config" ] && [ "$3" = "--volumes" ]; then
+    echo "mcm_data"
+    exit 0
+fi
 if [ "$1" = "compose" ] && [ "$2" = "--project-name" ] && [ "$4" = "volume" ] && [ "$5" = "ls" ]; then
     echo "${PROJECT_NAME}_${VOLUME_SUFFIX}"
     exit 0
@@ -91,8 +95,27 @@ EOF
     chmod +x "${stub_dir}/docker"
 
     local result
-    result="$(PATH="${stub_dir}:$PATH" COMPOSE_PROJECT_NAME="acme" VOLUME_SUFFIX="mcm_data" compose_volume_name "/nonexistent" "mcm_data")"
+    result="$(PATH="${stub_dir}:$PATH" COMPOSE_PROJECT_NAME="acme" VOLUME_SUFFIX="mcm_data" compose_volume_name "/tmp" "mcm_data")"
     assert_eq "acme_mcm_data" "$result" "compose_volume_name should suffix with volume key"
+
+    rm -rf "$stub_dir"
+}
+
+test_compose_volume_name_rejects_undeclared_volume() {
+    # Issue #424: a key the Compose model does not declare must fail.
+    local stub_dir
+    stub_dir="$(mktemp -d)"
+    cat > "${stub_dir}/docker" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = "compose" ] && [ "$2" = "config" ] && printf 'mosquitto_config\nmosquitto_data\n'
+exit 0
+EOF
+    chmod +x "${stub_dir}/docker"
+
+    local result rc=0
+    result="$(PATH="${stub_dir}:$PATH" COMPOSE_FILE="docker-compose.prod.yml" compose_volume_name "/tmp" "mcm_data" 2>&1)" || rc=$?
+    assert_eq "1" "$rc" "compose_volume_name should fail for an undeclared volume"
+    assert_eq "lib-backup: volume mcm_data is not declared in the Compose model (COMPOSE_FILE=docker-compose.prod.yml); refusing to continue" "$result" "compose_volume_name should name the undeclared volume"
 
     rm -rf "$stub_dir"
 }
@@ -169,6 +192,7 @@ run_tests() {
     test_compose_project_name_defaults_to_dir_basename
     test_compose_project_name_respects_explicit_env
     test_compose_volume_name_default_suffix
+    test_compose_volume_name_rejects_undeclared_volume
     test_sha256_file_for_empty_input
     test_sha256_file_for_known_content
     test_write_manifest_round_trip

@@ -50,12 +50,19 @@ Steps:
   3. VERIFY the staged database content before touching any volume:
      SQLite integrity_check plus a non-empty schema read-back
      (issues #295, #399).
-  4. Resolve volumes via 'docker compose --project-name volume ls'.
+  4. Resolve volumes via 'docker compose --project-name volume ls';
+     a volume the Compose model does not declare fails here.
   5. Refuse to restore while MCM runs, or while Mosquitto runs when
      the archive holds broker persistence (issue #400); refuse to
      replace existing data unless --overwrite is given.
   6. Copy each file to its original volume path via a helper
      container, preserving ownership and mode bits.
+
+Environment:
+  COMPOSE_FILE   Compose file(s) of the deployed stack, relative to the
+                 repository root (e.g. docker-compose.prod.yml).
+                 Default: docker-compose.yml. Volumes and running
+                 services are resolved against this model (issue #424).
 
 After restore, run 'docker compose restart mcm' so the new database
 and .bootstrap.json are picked up. The first deploy apply may need
@@ -286,7 +293,7 @@ if [ ! -f "${STAGING_DIR}/mcm/mcm.db" ]; then
 fi
 verify_staged_db
 
-echo "restore.sh: resolving volumes …"
+echo "restore.sh: resolving volumes (COMPOSE_FILE=${COMPOSE_FILE:-docker-compose.yml}) …"
 MCM_VOLUME="$(mcm_data_volume)"
 MOSQ_VOLUME="$(mosquitto_config_volume)"
 echo "  MCM data volume      → $MCM_VOLUME"
