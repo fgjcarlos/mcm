@@ -224,6 +224,11 @@ jobs:
       - name: backup.sh atomic-publish tests
         run: bash scripts/tests/test-backup.sh
 
+      # Issue #424: shared backup helpers, including the Compose-model
+      # volume check. Docker is stubbed.
+      - name: lib-backup.sh unit tests
+        run: bash scripts/tests/test-lib-backup.sh
+
       # --- Astro site ---
       - name: npm ci (site)
         run: npm --prefix site ci
