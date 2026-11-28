@@ -15,7 +15,7 @@ This directory contains the local Eclipse Mosquitto configuration used by the MC
 
 ## Data and logs
 
-The Compose stack stores broker data and logs in named Docker volumes:
+Both Compose stacks (`docker-compose.yml` and `docker-compose.prod.yml`) store broker data and logs in named Docker volumes:
 
 - `mosquitto_data`
 - `mosquitto_logs`
