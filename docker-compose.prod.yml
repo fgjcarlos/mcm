@@ -27,6 +27,10 @@ services:
     restart: unless-stopped
     volumes:
       - mosquitto_config:/mosquitto/config
+      # Broker persistence (retained messages, sessions) — issue #423.
+      # Must outlive container recreation and is the volume
+      # backup.sh --include-broker-data / restore.sh cover.
+      - mosquitto_data:/mosquitto/data
       - mosquitto_logs:/mosquitto/log
       - ./deploy/mosquitto/config:/mosquitto-init:ro
     # Run the dev bootstrap: it seeds config/passwd/acl and starts the
@@ -107,4 +111,5 @@ services:
 
 volumes:
   mosquitto_config:
+  mosquitto_data:
   mosquitto_logs:

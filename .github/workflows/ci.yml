@@ -432,6 +432,9 @@ jobs:
         run: docker load -i /tmp/mcm-dev/mcm-dev.tar
       - name: Mosquitto bootstrap regression
         run: bash scripts/tests/test-mosquitto-bootstrap.sh
+      - name: Compose broker persistence regression
+        # Issue #423: both stacks keep /mosquitto/data in a named volume.
+        run: bash scripts/tests/test-compose-prod.sh
       - name: Generate listener e2e compose override
         run: |
           cat > /tmp/docker-compose.e2e.yml <<EOF
