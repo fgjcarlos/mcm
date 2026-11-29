@@ -102,7 +102,8 @@ tasks:
   test:go:
     desc: Run Go tests with -race
     cmds:
-      - go test ./... -race -count=1
+      # Same budget as CI: internal/server outlasts Go's default 10m package timeout under -race.
+      - go test ./... -race -count=1 -timeout 25m
 
   test:frontend:
     desc: Run frontend tests
