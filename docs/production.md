@@ -446,8 +446,10 @@ that model (issue #424). When the model does not declare a volume the
 script needs (`mcm_data`, `mosquitto_config`, or `mosquitto_data` for
 broker persistence), the script exits 1 with
 `lib-backup: volume <key> is not declared in the Compose model (COMPOSE_FILE=<file>); refusing to continue`
-before writing anything. The bundled `docker-compose.prod.yml` declares
-no `mcm_data` volume, so both scripts refuse to run against it.
+before writing anything. Both bundled Compose files
+(`docker-compose.yml` and `docker-compose.prod.yml`) declare `mcm_data`
+and persist `/var/lib/mcm`, so the scripts run against either; any
+other undeclared volume still makes them refuse.
 - The legacy backup copied a live SQLite database without a consistent
   snapshot. The new backup uses `sqlite3 .backup` for a
   WAL-inclusive snapshot — no server downtime, no torn writes.

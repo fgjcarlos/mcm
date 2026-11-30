@@ -73,6 +73,11 @@ services:
       mosquitto:
         condition: service_healthy
     volumes:
+      # MCM data persistence (issue #444): holds mcm.db and the
+      # .bootstrap.json JWT secret. Must outlive container recreation
+      # (`up --force-recreate`) and image upgrades, and is the volume
+      # backup.sh / restore.sh cover.
+      - mcm_data:/var/lib/mcm
       - mosquitto_config:/var/lib/mosquitto-config
       # Broker logs are readable by MCM for bounded diagnostics ingestion.
       - mosquitto_logs:/mosquitto/log:ro
@@ -113,3 +118,4 @@ volumes:
   mosquitto_config:
   mosquitto_data:
   mosquitto_logs:
+  mcm_data:
