@@ -18,6 +18,7 @@ type listenerServicer interface {
 	ComposeAllHostPorts(ctx context.Context) ([]int, error)
 	Preview(ctx context.Context, desired []listeners.ListenerSpec, opts listener.PreviewOptions) (listener.ListenerPreviewResult, error)
 	Apply(ctx context.Context, revisionID string, confirm bool) error
+	ApplyUnavailableReason() string
 }
 
 type listenerAPI struct {
@@ -44,6 +45,9 @@ func (a *listenerAPI) handleList(w http.ResponseWriter, r *http.Request) {
 		specs = []storage.ListenerSpecRow{}
 	}
 	response := map[string]any{"specs": specs}
+	if reason := a.svc.ApplyUnavailableReason(); reason != "" {
+		response["apply_unavailable_reason"] = reason
+	}
 	if ports, err := a.svc.ComposeAllHostPorts(r.Context()); err == nil {
 		if ports == nil {
 			ports = []int{}
@@ -102,6 +106,8 @@ func (a *listenerAPI) handleApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, errorResponse{Error: "listener restart confirmation is required"})
 	case errors.Is(err, listener.ErrListenerComposeUnmapped):
 		writeJSON(w, http.StatusConflict, errorResponse{Error: "listener ports are not mapped by compose"})
+	case errors.Is(err, listener.ErrListenerApplyUnavailable):
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: err.Error()})
 	case errors.Is(err, listener.ErrListenerRestartFailed):
 		writeJSON(w, http.StatusBadGateway, errorResponse{Error: "broker restart failed; rolled back"})
 	case errors.Is(err, listener.ErrListenerRestartConfigMissing):

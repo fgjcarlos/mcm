@@ -10,6 +10,8 @@ export interface ListenerSpec {
 export interface ListenerListResponse {
   specs?: ListenerSpec[]
   compose_host_ports?: number[]
+  /** Set when MCM cannot write the broker configuration or restart the broker. */
+  apply_unavailable_reason?: string
 }
 
 export interface ListenerComposeStatus {

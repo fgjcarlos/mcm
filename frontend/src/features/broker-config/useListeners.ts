@@ -16,6 +16,7 @@ export function useListeners(opts: { token: string; onLogout: () => void; onMFAR
   const { token, onLogout, onMFARejected } = opts
   const [listeners, setListeners] = useState<ListenerSpec[]>([])
   const [composeHostPorts, setComposeHostPorts] = useState<number[]>([])
+  const [applyUnavailableReason, setApplyUnavailableReason] = useState('')
   const [previewResult, setPreviewResult] = useState<ListenerPreviewResult | null>(null)
   const [previewError, setPreviewError] = useState('')
   const [applyError, setApplyError] = useState('')
@@ -38,6 +39,7 @@ export function useListeners(opts: { token: string; onLogout: () => void; onMFAR
       const body = await response.json() as ListenerListResponse
       setListeners(body.specs ?? [])
       setComposeHostPorts(body.compose_host_ports ?? [])
+      setApplyUnavailableReason(body.apply_unavailable_reason ?? '')
     } catch (error) {
       if (!isUnauthorizedResponseError(error)) setPreviewError(error instanceof Error ? error.message : 'Could not reach the server.')
     } finally {
@@ -118,6 +120,7 @@ export function useListeners(opts: { token: string; onLogout: () => void; onMFAR
   return {
     listeners,
     composeHostPorts,
+    applyUnavailableReason,
     preview: previewResult,
     previewedSpecs,
     isApplying,

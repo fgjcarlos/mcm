@@ -52,8 +52,8 @@ func toMQTTUserResponse(u storage.MQTTUser) mqttUserResponse {
 	}
 }
 
-// generateMQTTPassword returns a 24-character URL-safe random password.
-func generateMQTTPassword() (string, error) {
+// generatePassword returns a 24-character URL-safe random password.
+func generatePassword() (string, error) {
 	buf := make([]byte, 24)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
@@ -77,7 +77,7 @@ func (a *App) handleCreateMQTTUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	password, err := generateMQTTPassword()
+	password, err := generatePassword()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
 		return
@@ -323,7 +323,7 @@ func (a *App) handleResetMQTTUserPassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	password, err := generateMQTTPassword()
+	password, err := generatePassword()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
 		return

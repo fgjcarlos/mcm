@@ -7,16 +7,6 @@ import (
 	"testing"
 )
 
-func TestNoopRestartRunner_Records(t *testing.T) {
-	runner := &NoopRestartRunner{}
-	if err := runner.Restart(context.Background(), "mosquitto"); err != nil {
-		t.Fatalf("Restart() error = %v", err)
-	}
-	if got, want := runner.Targets, []string{"mosquitto"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("Targets = %v, want %v", got, want)
-	}
-}
-
 func TestDockerComposeRestartRunner_DefaultProject(t *testing.T) {
 	var got []string
 	runner := DockerComposeRestartRunner{

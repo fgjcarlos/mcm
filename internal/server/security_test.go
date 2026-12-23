@@ -269,6 +269,7 @@ func TestCORSPreflightAllowsMFAHeaderOnEveryRecentMFARoute(t *testing.T) {
 		"/api/v1/listeners/apply", "/api/v1/broker/certificates/apply",
 		"/api/v1/broker/bridges/apply", "/api/v1/broker/plugins/apply",
 		"/api/v1/broker/dynsec/apply", "/api/v1/broker/dynsec/adopt",
+		"/api/v1/admin-users", "/api/v1/admin-users/7", "/api/v1/admin-users/7/reset-password",
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodOptions, p, nil)

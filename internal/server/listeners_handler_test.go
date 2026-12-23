@@ -112,7 +112,7 @@ func TestHandleListenerPreview_DuplicateRejected(t *testing.T) {
 }
 
 func TestHandleListenerApply_OK(t *testing.T) {
-	app, store := newTestApp(t)
+	app, store := newTestApp(t, withBrokerControl(t))
 	t.Cleanup(func() { _ = store.Close() })
 	seedAdminUserWithRole(t, store, "admin", "secret", auth.RoleAdmin)
 	token := loginAs(t, app, "admin", "secret")
@@ -162,7 +162,7 @@ func TestHandleListenerApply_Expired(t *testing.T) {
 	app, store := newTestApp(t)
 	t.Cleanup(func() { _ = store.Close() })
 	clock := time.Now().UTC().Add(-2 * time.Hour)
-	app.listenerSvc = listener.NewListenerService(store, nil, &listener.NoopRestartRunner{}, nil, listener.WithListenerClock(func() time.Time { return clock }))
+	app.listenerSvc = listener.NewListenerService(store, nil, nil, nil, listener.WithListenerClock(func() time.Time { return clock }))
 	seedAdminUserWithRole(t, store, "admin", "secret", auth.RoleAdmin)
 	token := loginAs(t, app, "admin", "secret")
 	preview := listenerPreview(t, app, token)
@@ -208,6 +208,7 @@ func (s failingListenerService) Preview(context.Context, []listeners.ListenerSpe
 	return listener.ListenerPreviewResult{}, s.err
 }
 func (s failingListenerService) Apply(context.Context, string, bool) error { return s.err }
+func (failingListenerService) ApplyUnavailableReason() string              { return "" }
 
 type listenerListService struct {
 	ports []int
@@ -224,6 +225,7 @@ func (listenerListService) Preview(context.Context, []listeners.ListenerSpec, li
 	return listener.ListenerPreviewResult{}, nil
 }
 func (listenerListService) Apply(context.Context, string, bool) error { return nil }
+func (listenerListService) ApplyUnavailableReason() string            { return "" }
 
 func TestHandleListenerList_ComposeHostPorts(t *testing.T) {
 	tests := []struct {
@@ -282,6 +284,7 @@ func TestHandleListenerApply_ErrorMapping(t *testing.T) {
 		{name: "unmapped compose port", err: listener.ErrListenerComposeUnmapped, want: http.StatusConflict},
 		{name: "restart failed", err: errors.Join(listener.ErrListenerRestartFailed, errors.New("docker unavailable")), want: http.StatusBadGateway},
 		{name: "restart configuration missing", err: listener.ErrListenerRestartConfigMissing, want: http.StatusInternalServerError},
+		{name: "apply unavailable", err: listener.ErrListenerApplyUnavailable, want: http.StatusServiceUnavailable},
 		{name: "apply in progress", err: listener.ErrListenerApplyInProgress, want: http.StatusConflict},
 	}
 	for _, test := range tests {

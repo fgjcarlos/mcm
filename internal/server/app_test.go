@@ -414,6 +414,7 @@ func TestCreateAdminUserStoresPasswordHash(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin-users", strings.NewReader(`{"username":"operator","password":"new-password","disabled":false}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+loginToken)
+	req.Header.Set("X-MCM-MFA", recentMFATestProof(t, app, loginToken, "secret-password"))
 	app.Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusCreated {
@@ -435,7 +436,8 @@ func TestCreateAdminUserStoresPasswordHash(t *testing.T) {
 		t.Fatal("stored password hash does not match original password")
 	}
 
-	events, err := store.ListAuditEvents(context.Background(), storage.AuditEventQuery{Limit: 10})
+	// The newest event is the creation; the older ones enrolled MFA.
+	events, err := store.ListAuditEvents(context.Background(), storage.AuditEventQuery{Limit: 1})
 	if err != nil {
 		t.Fatalf("ListAuditEvents returned error: %v", err)
 	}
@@ -1123,7 +1125,9 @@ func TestAdminEndpointsRejectDisablingLastActiveAdmin(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	body := `{"username":"admin","disabled":true,"role":"admin"}`
-	app.Handler().ServeHTTP(rec, authedRequest(http.MethodPut, "/api/v1/admin-users/"+strconv.FormatInt(admin.ID, 10), body, token))
+	req := authedRequest(http.MethodPut, "/api/v1/admin-users/"+strconv.FormatInt(admin.ID, 10), body, token)
+	req.Header.Set("X-MCM-MFA", recentMFATestProof(t, app, token, "secret-password"))
+	app.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d, body = %s", rec.Code, http.StatusBadRequest, rec.Body.String())
 	}
@@ -1140,7 +1144,9 @@ func TestAdminEndpointsRejectDeletingLastActiveAdmin(t *testing.T) {
 	token := loginAs(t, app, "admin", "secret-password")
 
 	rec := httptest.NewRecorder()
-	app.Handler().ServeHTTP(rec, authedRequest(http.MethodDelete, "/api/v1/admin-users/"+strconv.FormatInt(admin.ID, 10), "", token))
+	req := authedRequest(http.MethodDelete, "/api/v1/admin-users/"+strconv.FormatInt(admin.ID, 10), "", token)
+	req.Header.Set("X-MCM-MFA", recentMFATestProof(t, app, token, "secret-password"))
+	app.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d, body = %s", rec.Code, http.StatusBadRequest, rec.Body.String())
 	}

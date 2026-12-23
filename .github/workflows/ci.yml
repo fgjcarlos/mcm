@@ -513,6 +513,9 @@ jobs:
           echo "MCM_MOSQUITTO_COMPOSE_PATH=/tmp/docker-compose.e2e.yml" \
             >> $GITHUB_ENV
       - name: Run listener e2e script
+        env:
+          # scripts/mfa-step-up.sh confirms the administrator with it.
+          MCM_BOOTSTRAP_ADMIN_PASSWORD: ci-admin-password-1234
         run: bash scripts/e2e-listeners.sh
       - name: Cleanup
         if: always()
@@ -570,6 +573,9 @@ jobs:
         # preview reports the changed directive and a reload, the apply
         # writes the file, the settings read the value back and saving
         # the unchanged settings leaves the file alone.
+        env:
+          # scripts/mfa-step-up.sh confirms the administrator with it.
+          MCM_BOOTSTRAP_ADMIN_PASSWORD: ci-admin-password-1234
         run: bash scripts/e2e-broker-settings.sh
       - name: Cleanup
         if: always()
@@ -684,6 +690,9 @@ jobs:
         # broker rejects, reports an expiring certificate and proves the
         # private key never reaches an API response, the rendered
         # configuration or the MCM logs.
+        env:
+          # scripts/mfa-step-up.sh confirms the administrator with it.
+          MCM_BOOTSTRAP_ADMIN_PASSWORD: ci-admin-password-1234
         run: bash scripts/e2e-broker-tls.sh
       - name: Cleanup
         if: always()

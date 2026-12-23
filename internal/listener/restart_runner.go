@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
-	"sync"
 )
 
 var (
@@ -24,21 +23,6 @@ type ListenerRestartRunner interface {
 
 // ExecutorFunc executes a command represented as a complete argv slice.
 type ExecutorFunc func(ctx context.Context, argv []string) error
-
-// NoopRestartRunner records restart targets without performing an external operation.
-type NoopRestartRunner struct {
-	mu sync.Mutex
-	// Targets contains restart targets in invocation order.
-	Targets []string
-}
-
-// Restart records target and completes without restarting a process.
-func (r *NoopRestartRunner) Restart(_ context.Context, target string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.Targets = append(r.Targets, target)
-	return nil
-}
 
 // DockerComposeRestartRunner restarts a service through Docker Compose.
 type DockerComposeRestartRunner struct {

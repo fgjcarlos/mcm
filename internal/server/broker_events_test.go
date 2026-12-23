@@ -985,7 +985,9 @@ func TestBrokerEventsRevokeOnDisableClosesLiveSubscription(t *testing.T) {
 	// goroutine returns, which closes the WebSocket with StatusPolicyViolation.
 	disableURL := server.URL + "/api/v1/admin-users/" + strconv.FormatInt(currentAdminUserID(t, app, store, "ws-test"), 10)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPut, disableURL, strings.NewReader(`{"username":"ws-test","disabled":true}`))
-	req.Header.Set("Authorization", "Bearer "+adminToken(t, app, store))
+	authorization := "Bearer " + adminToken(t, app, store)
+	req.Header.Set("Authorization", authorization)
+	req.Header.Set("X-MCM-MFA", adminMFAProof(t, app, store, authorization))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -1029,6 +1031,23 @@ func adminToken(t *testing.T, app *App, store *storage.Store) string {
 		t.Fatalf("Issue token returned error: %v", err)
 	}
 	return tok
+}
+
+// adminMFAProof enrolls MFA for the adminToken account and issues a proof
+// directly: the step-up helper moves the app clock, which the live WebSocket
+// goroutines of these tests read.
+func adminMFAProof(t *testing.T, app *App, store *storage.Store, authorization string) string {
+	t.Helper()
+	const secret = "JBSWY3DPEHPK3PXP"
+	id := currentAdminUserID(t, app, store, "ws-test-admin")
+	if err := store.SetAdminUserMFA(context.Background(), id, secret, true); err != nil {
+		t.Fatalf("SetAdminUserMFA returned error: %v", err)
+	}
+	proof, _, err := app.tokens.IssueActionMFA(id, authorization, secret, app.now().UTC())
+	if err != nil {
+		t.Fatalf("IssueActionMFA returned error: %v", err)
+	}
+	return proof
 }
 
 // The username of a broker log event is optional: an event without an

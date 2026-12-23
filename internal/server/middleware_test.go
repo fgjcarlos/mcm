@@ -60,6 +60,7 @@ func TestRequestBodyLimitMutationRouteReturns413(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin-users", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-MCM-MFA", recentMFATestProof(t, app, token, "secret-password"))
 	app.Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusRequestEntityTooLarge {
