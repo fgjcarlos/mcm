@@ -200,7 +200,7 @@ func TestSettingsApplyEnforcesMaxConnectionsOnRealMosquitto(t *testing.T) {
 		t.Fatalf("preview did not render max_connections=4:\n%s", preview.ConfBody)
 	}
 
-	proof := recentMFATestProof(t, app, token)
+	proof := recentMFATestProof(t, app, token, "settings-test-password")
 	applyResponse := doRequest(http.MethodPost, "/api/v1/broker/config/apply", map[string]any{
 		"revision_id": preview.RevisionID, "force": true, "adopt": true,
 	}, proof)

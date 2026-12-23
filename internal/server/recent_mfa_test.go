@@ -20,7 +20,7 @@ import (
 // recentMFATestProof enrolls and confirms through HTTP, without bypassing the
 // production authorization middleware. It returns a fresh step-up proof bound
 // to the given session and verifies that the TOTP step cannot be replayed.
-func recentMFATestProof(t *testing.T, app *App, token string) string {
+func recentMFATestProof(t *testing.T, app *App, token, password string) string {
 	t.Helper()
 	call := func(path, body string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -28,7 +28,14 @@ func recentMFATestProof(t *testing.T, app *App, token string) string {
 		app.Handler().ServeHTTP(rec, authedRequest("POST", path, body, token))
 		return rec
 	}
-	setup := call("/api/v1/auth/mfa/setup", "{}")
+	// Setup never replaces an active enrollment, so a second proof for the
+	// same account starts by disabling the first one, as an operator would.
+	disable := httptest.NewRecorder()
+	app.Handler().ServeHTTP(disable, authedRequest(http.MethodDelete, "/api/v1/auth/mfa", `{"password":"`+password+`"}`, token))
+	if disable.Code != http.StatusNoContent {
+		t.Fatalf("disable: %d %s", disable.Code, disable.Body.String())
+	}
+	setup := call("/api/v1/auth/mfa/setup", `{"password":"`+password+`"}`)
 	if setup.Code != http.StatusOK {
 		t.Fatalf("setup: %d %s", setup.Code, setup.Body.String())
 	}
@@ -180,7 +187,7 @@ func withRecentMFATest(t *testing.T, app *App, req *http.Request) *http.Request 
 	t.Helper()
 	token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
 	if token != "" {
-		req.Header.Set("X-MCM-MFA", recentMFATestProof(t, app, token))
+		req.Header.Set("X-MCM-MFA", recentMFATestProof(t, app, token, "secret"))
 	}
 	return req
 }
@@ -204,7 +211,7 @@ func TestRecentMFARequiredForApply(t *testing.T) {
 	if denied.Code != 403 || denied.Body.String() != "{\"error\":\"recent MFA verification required\",\"code\":\"mfa_required\"}\n" {
 		t.Fatalf("unverified apply: %d %s", denied.Code, denied.Body.String())
 	}
-	proof := recentMFATestProof(t, app, token)
+	proof := recentMFATestProof(t, app, token, "secret")
 	accepted := apply(proof)
 	if accepted.Code != 200 {
 		t.Fatalf("verified apply: %d %s", accepted.Code, accepted.Body.String())
@@ -387,7 +394,7 @@ func TestRecentMFARequiredForEveryApplyRoute(t *testing.T) {
 				t.Fatalf("no mfa.required audit for %s: %#v", tc.path, events)
 			}
 
-			accepted := call(recentMFATestProof(t, app, token))
+			accepted := call(recentMFATestProof(t, app, token, "secret"))
 			if accepted.Code != http.StatusOK {
 				t.Fatalf("verified request: %d %s", accepted.Code, accepted.Body.String())
 			}

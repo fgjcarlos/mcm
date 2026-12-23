@@ -27,6 +27,7 @@ function formatSecret(secret: string): string {
 function AccountSecurityPanel({ token, currentUser, onLogout, onMFAChange }: Props) {
   // Enrollment flow state
   const [setupData, setSetupData] = useState<SetupData | null>(null)
+  const [setupPassword, setSetupPassword] = useState('')
   const [setupLoading, setSetupLoading] = useState(false)
   const [setupError, setSetupError] = useState('')
 
@@ -55,12 +56,16 @@ function AccountSecurityPanel({ token, currentUser, onLogout, onMFAChange }: Pro
     )
   }
 
-  const handleStartSetup = async () => {
+  const handleStartSetup = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (setupLoading) return
+    setDisableSuccess(false)
     setSetupLoading(true)
     setSetupError('')
     try {
-      const data = await setupMFA(token, onLogout)
+      const data = await setupMFA(token, setupPassword, onLogout)
       setSetupData(data)
+      setSetupPassword('')
       setVerifyCode('')
       setSavedCodesChecked(false)
       setVerifyError('')
@@ -162,14 +167,23 @@ function AccountSecurityPanel({ token, currentUser, onLogout, onMFAChange }: Pro
           Protect your account with a time-based one-time password (TOTP) authenticator app.
           You will need an app such as Google Authenticator, Authy, or 1Password.
         </p>
-        <button
-          type="button"
-          onClick={() => { setDisableSuccess(false); void handleStartSetup() }}
-          disabled={setupLoading}
-          className={`mt-4 ${leverPrimary}`}
-        >
-          {setupLoading ? 'Setting up…' : 'Enable MFA'}
-        </button>
+        <form onSubmit={(e) => { void handleStartSetup(e) }} className="mt-4 space-y-5">
+          <label className="block">
+            <span className={fieldLabel}>Account password</span>
+            <input
+              type="password"
+              required
+              autoComplete="current-password"
+              value={setupPassword}
+              onChange={(e) => setSetupPassword(e.target.value)}
+              placeholder="Enter your password"
+              className={`mt-2 w-full max-w-xs ${input}`}
+            />
+          </label>
+          <button type="submit" disabled={setupLoading} className={leverPrimary}>
+            {setupLoading ? 'Setting up…' : 'Enable MFA'}
+          </button>
+        </form>
       </Section>
     )
   }

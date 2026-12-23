@@ -21,7 +21,8 @@ func enrollAndEnableMFA(t *testing.T, app *App, password, username string) (secr
 	token := loginAs(t, app, username, password)
 
 	setupRec := httptest.NewRecorder()
-	setupReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/mfa/setup", nil)
+	setupBody, _ := json.Marshal(mfaPasswordRequest{Password: password})
+	setupReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/mfa/setup", strings.NewReader(string(setupBody)))
 	setupReq.Header.Set("Authorization", "Bearer "+token)
 	app.Handler().ServeHTTP(setupRec, setupReq)
 	if setupRec.Code != http.StatusOK {
@@ -92,7 +93,7 @@ func TestMFAVerifyRejectsInvalidCode(t *testing.T) {
 
 	// Trigger setup so a pending secret exists.
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/mfa/setup", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/mfa/setup", strings.NewReader(`{"password":"secret-password"}`))
 	req.Header.Set("Authorization", "Bearer "+token)
 	app.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -355,7 +356,7 @@ func TestMFADisableRequiresPassword(t *testing.T) {
 	var loggedIn loginResponse
 	_ = json.NewDecoder(mfaRec.Body).Decode(&loggedIn)
 
-	wrong, _ := json.Marshal(mfaDisableRequest{Password: "nope"})
+	wrong, _ := json.Marshal(mfaPasswordRequest{Password: "nope"})
 	wrongRec := httptest.NewRecorder()
 	wrongReq := httptest.NewRequest(http.MethodDelete, "/api/v1/auth/mfa", strings.NewReader(string(wrong)))
 	wrongReq.Header.Set("Authorization", "Bearer "+loggedIn.Token)
@@ -365,7 +366,7 @@ func TestMFADisableRequiresPassword(t *testing.T) {
 		t.Fatalf("wrong password disable status = %d, want 401", wrongRec.Code)
 	}
 
-	good, _ := json.Marshal(mfaDisableRequest{Password: "secret-password"})
+	good, _ := json.Marshal(mfaPasswordRequest{Password: "secret-password"})
 	goodRec := httptest.NewRecorder()
 	goodReq := httptest.NewRequest(http.MethodDelete, "/api/v1/auth/mfa", strings.NewReader(string(good)))
 	goodReq.Header.Set("Authorization", "Bearer "+loggedIn.Token)

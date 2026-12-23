@@ -64,7 +64,7 @@ func TestLoginAttemptsCountAndStatsByIPAndUsername(t *testing.T) {
 	}
 }
 
-func TestLoginAttemptsResetClearsFailuresForUsernameOrIP(t *testing.T) {
+func TestLoginAttemptsResetClearsOnlyTheFailuresOfTheUsername(t *testing.T) {
 	store := newTestStore(t)
 	defer store.Close()
 	ctx := context.Background()
@@ -83,7 +83,11 @@ func TestLoginAttemptsResetClearsFailuresForUsernameOrIP(t *testing.T) {
 		}
 	}
 
-	deleted, err := store.ResetFailedLoginAttempts(ctx, "alice", "10.0.0.1")
+	if err := store.RecordLoginAttempt(ctx, LoginAttemptParams{Username: "bob", SourceIP: "10.0.0.1", AttemptedAt: base}); err != nil {
+		t.Fatalf("RecordLoginAttempt returned error: %v", err)
+	}
+
+	deleted, err := store.ResetFailedLoginAttempts(ctx, "alice")
 	if err != nil {
 		t.Fatalf("ResetFailedLoginAttempts returned error: %v", err)
 	}
@@ -93,6 +97,9 @@ func TestLoginAttemptsResetClearsFailuresForUsernameOrIP(t *testing.T) {
 
 	if stats, err := store.CountFailedLoginAttemptsByUsername(ctx, "alice", since); err != nil || stats.Count != 0 {
 		t.Fatalf("after reset username stats = %+v err=%v, want zero", stats, err)
+	}
+	if stats, err := store.CountFailedLoginAttemptsByIP(ctx, "10.0.0.1", since); err != nil || stats.Count != 1 {
+		t.Fatalf("after reset IP stats = %+v err=%v, want the failure of bob kept", stats, err)
 	}
 }
 

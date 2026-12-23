@@ -307,6 +307,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Too many failed attempts. Wrong codes share the login lockout budget.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /api/v1/auth/mfa/setup:
     post:
       tags: [Auth]
@@ -318,13 +323,40 @@ paths:
 
         The plaintext recovery codes are returned exactly once. Show them to the
         operator, then drop them — only their bcrypt hashes are persisted.
+
+        Requires the account password. It never replaces an active enrollment:
+        disable MFA first. Wrong passwords share the login lockout budget.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MFAPasswordRequest" }
       responses:
         "200":
           description: Pending enrollment payload.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MFASetupResponse" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
+        "400":
+          description: Missing password.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token, or wrong password.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: MFA is already enabled for the account.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Too many failed attempts.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /api/v1/auth/mfa/step-up:
     post:
       tags: [Auth]
@@ -386,7 +418,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/MFADisableRequest" }
+            schema: { $ref: "#/components/schemas/MFAPasswordRequest" }
       responses:
         "204": { description: MFA disabled. }
         "400":
@@ -396,6 +428,11 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "401":
           description: Missing or invalid bearer token, or wrong password.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Too many failed attempts.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -2292,14 +2329,14 @@ components:
           minLength: 1
           description: First TOTP code from the pending secret.
       required: [code]
-    MFADisableRequest:
+    MFAPasswordRequest:
       type: object
       properties:
         password:
           type: string
           format: password
           minLength: 1
-          description: The current account password — required for re-authentication before disabling MFA.
+          description: The current account password — required for re-authentication before enrolling or disabling MFA.
       required: [password]
     AdminUser:
       type: object
@@ -2475,7 +2512,9 @@ components:
       properties:
         path:
           type: string
-          description: The ACL file to take over. Defaults to the file MCM manages.
+          description: |
+            The ACL file to take over: the broker-wide file (the default) or the
+            file of a known listener. Any other path is rejected.
         body:
           type: string
           description: |

@@ -1,4 +1,4 @@
-import { authenticatedFetch, isUnauthorizedResponseError, UnauthorizedResponseError } from '../api/client'
+import { isUnauthorizedResponseError, UnauthorizedResponseError } from '../api/client'
 
 export type MFASetupResponse = {
   otpauth_url: string
@@ -6,24 +6,30 @@ export type MFASetupResponse = {
   recovery_codes: string[]
 }
 
-export async function setupMFA(token: string, onUnauthorized: () => void): Promise<MFASetupResponse> {
-  const response = await authenticatedFetch('/api/v1/auth/mfa/setup', {
-    token,
-    onUnauthorized,
-    method: 'POST',
-  })
-  if (!response.ok) {
-    const errBody = (await response.json().catch(() => null)) as { error?: string } | null
-    throw new Error(errBody?.error ?? 'Failed to set up MFA.')
-  }
-  return response.json() as Promise<MFASetupResponse>
-}
-
-// verifyMFA and disableMFA use raw fetch because the backend returns 401 for
+// setupMFA, verifyMFA and disableMFA use raw fetch because the backend returns 401 for
 // wrong code / wrong password (not session expiry). authenticatedFetch would
 // treat any 401 as a session expiry and call onUnauthorized(), which is wrong
 // here. We add the Authorization header manually and only call onUnauthorized
 // when the JWT itself is the problem (no user claims in context).
+export async function setupMFA(token: string, password: string, onUnauthorized: () => void): Promise<MFASetupResponse> {
+  const response = await fetch('/api/v1/auth/mfa/setup', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ password }),
+  })
+  if (response.ok) return response.json() as Promise<MFASetupResponse>
+  const errBody = (await response.json().catch(() => null)) as { error?: string } | null
+  // A wrong password is not a session expiry
+  if (response.status === 401 && errBody?.error !== 'invalid credentials') {
+    onUnauthorized()
+    throw new UnauthorizedResponseError()
+  }
+  throw new Error(errBody?.error ?? 'Failed to set up MFA.')
+}
+
 export async function verifyMFA(token: string, code: string, onUnauthorized: () => void): Promise<void> {
   const response = await fetch('/api/v1/auth/mfa/verify', {
     method: 'POST',

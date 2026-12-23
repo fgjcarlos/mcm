@@ -85,7 +85,7 @@ if [ -z "$operator_token" ]; then
 fi
 
 # --- enroll and prove ------------------------------------------------------
-setup_body="$(api_auth "$operator_token" POST /api/v1/auth/mfa/setup '{}')"
+setup_body="$(api_auth "$operator_token" POST /api/v1/auth/mfa/setup "{\"password\":\"${operator_password}\"}")"
 secret="$(printf '%s' "$setup_body" | jq -r '.secret // empty')"
 if [ -z "$secret" ]; then
     printf 'MFA enrollment failed: %s\n' "$setup_body" >&2

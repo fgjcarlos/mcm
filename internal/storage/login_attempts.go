@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -100,39 +99,16 @@ func (s *Store) PruneLoginAttempts(ctx context.Context, cutoff time.Time) (int64
 	return affected, nil
 }
 
-// ResetFailedLoginAttempts removes the failure history for the matching username
-// and/or sourceIP. Empty arguments are ignored. Returns rows deleted.
-func (s *Store) ResetFailedLoginAttempts(ctx context.Context, username string, sourceIP string) (int64, error) {
+// ResetFailedLoginAttempts removes the failure history of username and returns
+// the rows deleted. It is keyed by account only: clearing by source IP as well
+// would let anyone with one valid account reset the failures of every other
+// account guessed from the same address. An empty username is ignored.
+func (s *Store) ResetFailedLoginAttempts(ctx context.Context, username string) (int64, error) {
 	username = strings.TrimSpace(username)
-	sourceIP = strings.TrimSpace(sourceIP)
-	if username == "" && sourceIP == "" {
+	if username == "" {
 		return 0, nil
 	}
-
-	var (
-		clauses []string
-		args    []any
-	)
-	clauses = append(clauses, "success = 0")
-	if username != "" {
-		clauses = append(clauses, "username = ?")
-		args = append(args, username)
-	}
-	if sourceIP != "" {
-		clauses = append(clauses, "source_ip = ?")
-		args = append(args, sourceIP)
-	}
-
-	// Use OR semantics across identifiers when both are provided so a successful
-	// login clears both the username and IP buckets.
-	query := `DELETE FROM login_attempts WHERE success = 0 AND (`
-	identifierClauses := clauses[1:]
-	query += strings.Join(identifierClauses, " OR ") + `)`
-
-	result, err := s.db.ExecContext(ctx, query, args...)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
+	result, err := s.db.ExecContext(ctx, `DELETE FROM login_attempts WHERE success = 0 AND username = ?`, username)
 	if err != nil {
 		return 0, fmt.Errorf("reset failed login attempts: %w", err)
 	}

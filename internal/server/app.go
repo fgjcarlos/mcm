@@ -76,6 +76,9 @@ type App struct {
 	brokerLogReason       string
 	brokerLogEntries      []brokerlog.Entry
 
+	// loginMFAMu serializes the second login step.
+	loginMFAMu sync.Mutex
+
 	// userPasswords holds cleartext MQTT passwords in memory keyed by
 	// username. Populated by handleCreateMQTTUser when a new user is
 	// created (so the deploy verifier can authenticate as that user
@@ -784,6 +787,15 @@ func (a *App) handleLoginMFA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// One guess at a time: checking the budget and recording the outcome
+	// must not interleave, or a burst of parallel guesses would all pass the
+	// check before the first failure is stored.
+	a.loginMFAMu.Lock()
+	defer a.loginMFAMu.Unlock()
+	if a.enforceLoginLockout(w, r, user.Username) {
+		return
+	}
+
 	usedRecovery := false
 	if totpStep, ok := auth.MatchTOTPStep(user.MFASecret, code, a.now().UTC()); ok {
 		if err := a.store.ConsumeTOTPTimeStep(r.Context(), user.ID, totpStep); err != nil {
@@ -793,12 +805,14 @@ func (a *App) handleLoginMFA(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			a.recordSecurityFailure(r, "admin_login_failed", "totp_code_reused", user.Username)
+			a.recordLoginAttempt(r, user.Username, false)
 			writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "invalid credentials"})
 			return
 		}
 	} else if id, ok := a.matchRecoveryCode(r.Context(), user.ID, code); ok {
 		if err := a.store.ConsumeRecoveryCode(r.Context(), id); err != nil {
 			a.recordSecurityFailure(r, "admin_login_failed", "recovery_code_consume_failed", user.Username)
+			a.recordLoginAttempt(r, user.Username, false)
 			writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "invalid credentials"})
 			return
 		}
@@ -806,6 +820,7 @@ func (a *App) handleLoginMFA(w http.ResponseWriter, r *http.Request) {
 		a.recordSecurityChange(r, "mfa_recovery_code_used", "recovery_code", user.Username)
 	} else {
 		a.recordSecurityFailure(r, "admin_login_failed", "invalid_mfa_code", user.Username)
+		a.recordLoginAttempt(r, user.Username, false)
 		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "invalid credentials"})
 		return
 	}
@@ -851,18 +866,32 @@ func (a *App) enforceLoginLockout(w http.ResponseWriter, r *http.Request, userna
 		return false
 	}
 
+	// The check must not depend on the client staying connected, and a
+	// counter that cannot be read stops the request: skipping it would turn
+	// a cancelled request into an unlimited guess.
+	ctx := context.WithoutCancel(r.Context())
 	now := a.now().UTC()
 	windowStart := now.Add(-a.loginLockoutWindow)
 	sourceIP := clientIP(r, a.trustedProxies)
 
 	if sourceIP != "" {
-		if stats, err := a.store.CountFailedLoginAttemptsByIP(r.Context(), sourceIP, windowStart); err == nil && stats.Count >= a.loginMaxAttempts {
+		stats, err := a.store.CountFailedLoginAttemptsByIP(ctx, sourceIP, windowStart)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
+			return true
+		}
+		if stats.Count >= a.loginMaxAttempts {
 			a.respondWithLockout(w, r, "ip_lockout", username, stats.OldestAt, now)
 			return true
 		}
 	}
 	if username != "" {
-		if stats, err := a.store.CountFailedLoginAttemptsByUsername(r.Context(), username, windowStart); err == nil && stats.Count >= a.loginMaxAttempts {
+		stats, err := a.store.CountFailedLoginAttemptsByUsername(ctx, username, windowStart)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
+			return true
+		}
+		if stats.Count >= a.loginMaxAttempts {
 			a.respondWithLockout(w, r, "username_lockout", username, stats.OldestAt, now)
 			return true
 		}
@@ -890,16 +919,19 @@ func (a *App) respondWithLockout(w http.ResponseWriter, r *http.Request, reason 
 	writeJSON(w, http.StatusTooManyRequests, errorResponse{Error: "too many login attempts, please try again later"})
 }
 
+// recordLoginAttempt stores the outcome of one guess. It outlives the request:
+// a client that disconnects early must not keep its failures uncounted.
 func (a *App) recordLoginAttempt(r *http.Request, username string, success bool) {
+	ctx := context.WithoutCancel(r.Context())
 	now := a.now().UTC()
-	_ = a.store.RecordLoginAttempt(r.Context(), storage.LoginAttemptParams{
+	_ = a.store.RecordLoginAttempt(ctx, storage.LoginAttemptParams{
 		Username:    username,
 		SourceIP:    clientIP(r, a.trustedProxies),
 		Success:     success,
 		AttemptedAt: now,
 	})
 	if a.loginLockoutWindow > 0 {
-		_, _ = a.store.PruneLoginAttempts(r.Context(), now.Add(-a.loginLockoutWindow*4))
+		_, _ = a.store.PruneLoginAttempts(ctx, now.Add(-a.loginLockoutWindow*4))
 	}
 	if a.metrics != nil {
 		result := "failure"
@@ -910,8 +942,10 @@ func (a *App) recordLoginAttempt(r *http.Request, username string, success bool)
 	}
 }
 
+// resetFailedLoginAttempts clears the failures of the account that just
+// authenticated. The failures of other accounts behind the same IP stay.
 func (a *App) resetFailedLoginAttempts(r *http.Request, username string) {
-	_, _ = a.store.ResetFailedLoginAttempts(r.Context(), username, clientIP(r, a.trustedProxies))
+	_, _ = a.store.ResetFailedLoginAttempts(context.WithoutCancel(r.Context()), username)
 }
 
 func (a *App) handleCurrentUser(w http.ResponseWriter, r *http.Request) {
@@ -1330,8 +1364,10 @@ func (a *App) recordAuditFromRequest(r *http.Request, action string, resourceTyp
 	if err != nil {
 		payload = []byte(`{}`)
 	}
+	// The trail outlives the request: a client cannot drop it by leaving.
+	ctx := context.WithoutCancel(r.Context())
 	now := a.now().UTC()
-	_, _ = a.store.RecordAuditEvent(r.Context(), storage.CreateAuditEventParams{
+	_, _ = a.store.RecordAuditEvent(ctx, storage.CreateAuditEventParams{
 		OccurredAt:   now,
 		Actor:        actor,
 		Action:       action,
@@ -1341,7 +1377,7 @@ func (a *App) recordAuditFromRequest(r *http.Request, action string, resourceTyp
 		Metadata:     payload,
 	})
 	if a.auditRetention > 0 {
-		_, _ = a.store.PruneAuditEvents(r.Context(), now.Add(-a.auditRetention))
+		_, _ = a.store.PruneAuditEvents(ctx, now.Add(-a.auditRetention))
 	}
 	if a.metrics != nil {
 		safeResult := strings.TrimSpace(result)
@@ -1384,7 +1420,8 @@ func (a *App) recordSecurityEvent(r *http.Request, category string, reason strin
 		}
 		a.metrics.SecurityEvents.WithLabelValues(safeCategory).Inc()
 	}
-	_, _ = a.store.RecordSecurityEvent(r.Context(), storage.CreateSecurityEventParams{
+	ctx := context.WithoutCancel(r.Context())
+	_, _ = a.store.RecordSecurityEvent(ctx, storage.CreateSecurityEventParams{
 		Category:   category,
 		Reason:     reason,
 		Username:   username,
@@ -1394,7 +1431,7 @@ func (a *App) recordSecurityEvent(r *http.Request, category string, reason strin
 		ObservedAt: observedAt,
 	})
 	if a.securityRetention > 0 {
-		_, _ = a.store.PruneSecurityEvents(r.Context(), observedAt.Add(-a.securityRetention))
+		_, _ = a.store.PruneSecurityEvents(ctx, observedAt.Add(-a.securityRetention))
 	}
 	a.alerts.Enqueue(alerting.WebhookAlert{
 		Type:       "security_event",

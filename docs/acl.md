@@ -368,7 +368,9 @@ MCM:
   to a managed MQTT user is **refused** with the blocking entries.
 
 The adoption works per path, so the ACL file of a listener can be adopted
-the same way as the broker-wide one.
+the same way as the broker-wide one. Only the files MCM manages are accepted:
+the broker-wide ACL file and `acl.<listener>` next to it. To bring in a file
+from another location, send its content in `body`.
 
 The deploy preview of the graphical interface shows that impact: the access
 at risk, the lines that survive, the file of every listener that owns
