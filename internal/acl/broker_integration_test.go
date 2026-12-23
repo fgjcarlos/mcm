@@ -29,6 +29,7 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 
 	"github.com/fgjcarlos/mcm/internal/acl"
+	"github.com/fgjcarlos/mcm/internal/brokertest"
 	"github.com/fgjcarlos/mcm/internal/mosquitto"
 )
 
@@ -118,8 +119,8 @@ func startLocalBroker(t *testing.T, dir string, conf string, bin string) *broker
 
 	globalAddr := fmt.Sprintf("127.0.0.1:%d", globalPort)
 	scopedAddr := fmt.Sprintf("127.0.0.1:%d", scopedPort)
-	waitForBroker(t, globalAddr)
-	waitForBroker(t, scopedAddr)
+	brokertest.WaitReady(t, globalAddr)
+	brokertest.WaitReady(t, scopedAddr)
 	return &broker{globalAddr: globalAddr, scopedAddr: scopedAddr, stop: stop}
 }
 
@@ -177,8 +178,8 @@ func startDockerBroker(t *testing.T, dir string, conf string) *broker {
 
 	globalAddr := containerPort(t, name, "1883/tcp")
 	scopedAddr := containerPort(t, name, "2883/tcp")
-	waitForBroker(t, globalAddr)
-	waitForBroker(t, scopedAddr)
+	brokertest.WaitReady(t, globalAddr)
+	brokertest.WaitReady(t, scopedAddr)
 	return &broker{globalAddr: globalAddr, scopedAddr: scopedAddr, container: name, stop: stop}
 }
 
@@ -196,21 +197,6 @@ func containerPort(t *testing.T, name string, port string) string {
 		t.Fatalf("the container %s publishes no %s port", name, port)
 	}
 	return fields[0]
-}
-
-// waitForBroker waits until the broker accepts connections.
-func waitForBroker(t *testing.T, addr string) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		conn, err := net.DialTimeout("tcp", addr, time.Second)
-		if err == nil {
-			_ = conn.Close()
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("the broker at %s did not accept connections", addr)
 }
 
 // client connects to the broker.

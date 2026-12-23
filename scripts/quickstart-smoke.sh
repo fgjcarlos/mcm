@@ -21,7 +21,6 @@ SETUP_URL="${SETUP_STATUS_URL}"
 LOGIN_URL="${BASE_URL}/api/v1/auth/login"
 STATUS_URL="${BASE_URL}/api/v1/status"
 WAIT_SECONDS="${QUICKSTART_WAIT_SECONDS:-120}"
-SCRATCH="$(mktemp -d)"
 SETUP_TOKEN="$(openssl rand -hex 32)"
 ADMIN_PASSWORD="$(openssl rand -hex 24)"
 ADMIN_USERNAME="quickstart-admin"
@@ -33,7 +32,6 @@ cleanup() {
   rm -rf "$SCRATCH"
   exit "$exit_code"
 }
-trap cleanup EXIT
 
 cd "$REPO_ROOT"
 
@@ -43,6 +41,11 @@ if [ -f ".env" ]; then
   echo "Refusing to run: .env exists in repo root. Remove it before running the Quickstart smoke test." >&2
   exit 1
 fi
+
+# Only from here on: a refusal above must not tear down the stack (and the
+# volumes) of the operator.
+SCRATCH="$(mktemp -d)"
+trap cleanup EXIT
 
 export MCM_SETUP_TOKEN="$SETUP_TOKEN"
 echo "--- quickstart-smoke: build + up with a random setup token ---"

@@ -6,6 +6,14 @@ frontend/dist/*
 !frontend/dist/index.html
 frontend/node_modules/
 
+# Local secrets: deployment variables, Compose overrides and the archives
+# `task backup` writes (database, JWT secret and password hashes).
+.env
+.env.*
+!.env.example
+docker-compose.override.yml
+/backups/
+
 # Go test artifacts
 *.test
 coverage.out

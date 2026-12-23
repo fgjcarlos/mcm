@@ -25,7 +25,7 @@ func TestBrokerConfigRecoveryAndCopies(t *testing.T) {
 	app.brokerCfgSvc, app.brokerCfgCatalog = svc, cat
 	seedAdminUserWithRole(t, store, "admin", "secret", auth.RoleAdmin)
 	token := loginAs(t, app, "admin", "secret")
-	proof := recentMFATestProof(t, app, token)
+	proof := recentMFATestProof(t, app, token, "secret")
 	call := func(method, url, body string, withMFA bool) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		req := authedRequest(method, url, body, token)

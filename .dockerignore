@@ -6,3 +6,7 @@ frontend/dist
 openspec
 *.md
 !deploy/**/*.md
+.env
+.env.*
+docker-compose.override.yml
+backups

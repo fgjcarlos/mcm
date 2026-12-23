@@ -73,7 +73,7 @@ func TestBrokerConfigApplyWithoutVerificationSubject(t *testing.T) {
 	app.brokerCfgSvc, app.brokerCfgCatalog = svc, cat
 	seedAdminUserWithRole(t, store, "admin", "secret", auth.RoleAdmin)
 	token := loginAs(t, app, "admin", "secret")
-	proof := recentMFATestProof(t, app, token)
+	proof := recentMFATestProof(t, app, token, "secret")
 	payload, _ := json.Marshal(map[string]string{"body": strings.Replace(original, "connection_messages true", "connection_messages false", 1)})
 	rec := httptest.NewRecorder()
 	req := authedRequest("POST", "/api/v1/broker/config/preview", string(payload), token)
@@ -136,7 +136,7 @@ func TestBrokerConfigApplyAcceptsDependencyProvidedByInclude(t *testing.T) {
 	app.brokerCfgSvc, app.brokerCfgCatalog, app.deploySvc = svc, cat, svc
 	seedAdminUserWithRole(t, store, "admin", "secret", auth.RoleAdmin)
 	token := loginAs(t, app, "admin", "secret")
-	proof := recentMFATestProof(t, app, token)
+	proof := recentMFATestProof(t, app, token, "secret")
 	call := func(url, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -193,7 +193,7 @@ func TestBrokerConfigApplyVerificationAndRecovery(t *testing.T) {
 	app.brokerCfgSvc, app.brokerCfgCatalog, app.deploySvc = svc, cat, svc
 	seedAdminUserWithRole(t, store, "admin", "secret", auth.RoleAdmin)
 	token := loginAs(t, app, "admin", "secret")
-	proof := recentMFATestProof(t, app, token)
+	proof := recentMFATestProof(t, app, token, "secret")
 	call := func(url, body string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		req := authedRequest("POST", url, body, token)

@@ -20,11 +20,13 @@ import (
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 
+	"github.com/fgjcarlos/mcm/internal/brokertest"
 	"github.com/fgjcarlos/mcm/internal/listener/writer"
 	"github.com/fgjcarlos/mcm/internal/mosquitto/listeners"
 )
 
-// waitForPort dials addr until it accepts a connection.
+// waitForPort dials addr until it accepts a connection. It proves little on a
+// published Docker port: wait for the plain MQTT listener first.
 func waitForPort(t *testing.T, addr string) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -138,7 +140,7 @@ func TestListenerWriterServesTCPAndWebSocketsOnRealBroker(t *testing.T) {
 		t.Fatalf("start mosquitto: %v: %s", err, string(out))
 	}
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "--force", name).Run() })
-	waitForPort(t, publishedPort(t, name, "1883/tcp"))
+	brokertest.WaitReady(t, publishedPort(t, name, "1883/tcp"))
 
 	// The production writer splices the listener set into the broker's
 	// own configuration file.
@@ -174,7 +176,7 @@ func TestListenerWriterServesTCPAndWebSocketsOnRealBroker(t *testing.T) {
 	}
 	tcpAddr := publishedPort(t, name, "1883/tcp")
 	wsAddr := publishedPort(t, name, "9001/tcp")
-	waitForPort(t, tcpAddr)
+	brokertest.WaitReady(t, tcpAddr)
 	waitForPort(t, wsAddr)
 
 	if err := mqttRoundTrip(t, "tcp", "tcp://"+tcpAddr); err != nil {

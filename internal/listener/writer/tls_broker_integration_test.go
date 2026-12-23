@@ -28,6 +28,7 @@ import (
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 
+	"github.com/fgjcarlos/mcm/internal/brokertest"
 	"github.com/fgjcarlos/mcm/internal/listener/writer"
 	"github.com/fgjcarlos/mcm/internal/mosquitto/listeners"
 )
@@ -188,13 +189,14 @@ func TestListenerWriterServesTLSAndMutualTLSOnRealBroker(t *testing.T) {
 		t.Fatalf("start mosquitto: %v: %s", err, string(out))
 	}
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "--force", name).Run() })
-	waitForPort(t, publishedPort(t, name, "1883/tcp"))
+	brokertest.WaitReady(t, publishedPort(t, name, "1883/tcp"))
 
 	restart := func() string {
 		t.Helper()
 		if out, err := exec.Command("docker", "restart", name).CombinedOutput(); err != nil {
 			t.Fatalf("restart the broker: %v: %s", err, string(out))
 		}
+		brokertest.WaitReady(t, publishedPort(t, name, "1883/tcp"))
 		addr := publishedPort(t, name, "8883/tcp")
 		waitForPort(t, addr)
 		return addr

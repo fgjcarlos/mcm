@@ -234,7 +234,7 @@ var errACLSourceTooLarge = errors.New("acl source exceeds 16777216 bytes")
 
 type aclSourceAdoptRequest struct {
 	// Path is the ACL file MCM takes over. It defaults to the
-	// broker-wide ACL file.
+	// broker-wide ACL file and must be a file MCM manages.
 	Path string `json:"path,omitempty"`
 	// Body is the verbatim content of the ACL file. It is optional when
 	// the file exists on disk: MCM then reads it from there.
@@ -255,6 +255,42 @@ func readACLSourceFile(path string) ([]byte, error) {
 		return nil, errACLSourceTooLarge
 	}
 	return content, nil
+}
+
+// managesACLPath reports whether path is an ACL file MCM writes: the
+// broker-wide file or the file of a known listener. The adoption returns the
+// content of the file, so any other path would let an operator read whatever
+// the MCM process can read, including its own signing secret.
+func (a *aclScopeAPI) managesACLPath(ctx context.Context, path string) (bool, error) {
+	if a.aclPath == "" {
+		return false, nil
+	}
+	if path == a.aclPath {
+		return true, nil
+	}
+	rules, err := a.store.ListRules(ctx)
+	if err != nil {
+		return false, fmt.Errorf("list acl rules: %w", err)
+	}
+	specs, err := a.listenerSpecs(ctx)
+	if err != nil {
+		return false, err
+	}
+	ids := make([]string, 0, len(rules)+len(specs))
+	for _, rule := range rules {
+		if rule.IsListenerScoped() {
+			ids = append(ids, rule.ListenerID)
+		}
+	}
+	for _, spec := range specs {
+		ids = append(ids, spec.ID)
+	}
+	for _, id := range ids {
+		if acl.ValidateListenerID(id) == nil && path == mosquitto.ListenerACLPath(a.aclPath, id) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // handleAdoptACLSource serves POST /api/v1/acls/source/adopt.
@@ -285,6 +321,18 @@ func (a *aclScopeAPI) handleAdoptSource(w http.ResponseWriter, r *http.Request) 
 	}
 	if path == "" {
 		writeJSON(w, http.StatusBadRequest, aclErrorResponse{Error: "acl path is not configured"})
+		return
+	}
+	managed, err := a.managesACLPath(r.Context(), path)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, aclErrorResponse{Error: "failed to resolve the managed acl files"})
+		return
+	}
+	if !managed {
+		writeJSON(w, http.StatusBadRequest, aclErrorResponse{
+			Error:   "acl path is not managed by MCM",
+			Details: []string{"only the broker-wide acl file and the acl file of a known listener can be adopted"},
+		})
 		return
 	}
 

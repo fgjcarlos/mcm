@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +28,7 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 
 	"github.com/fgjcarlos/mcm/internal/acl"
+	"github.com/fgjcarlos/mcm/internal/brokertest"
 	"github.com/fgjcarlos/mcm/internal/mosquitto"
 )
 
@@ -118,7 +118,7 @@ func startRealBroker(t *testing.T) *realBroker {
 	t.Cleanup(broker.stop)
 
 	broker.addr = realBrokerHostPort(t, name, "1883/tcp")
-	waitForRealBroker(t, broker.addr)
+	brokertest.WaitReady(t, broker.addr)
 	return broker
 }
 
@@ -135,21 +135,6 @@ func realBrokerHostPort(t *testing.T, name, port string) string {
 		t.Fatalf("the container %s publishes no %s port", name, port)
 	}
 	return fields[0]
-}
-
-// waitForRealBroker waits until the broker accepts connections.
-func waitForRealBroker(t *testing.T, addr string) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		conn, err := net.DialTimeout("tcp", addr, time.Second)
-		if err == nil {
-			_ = conn.Close()
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("the broker at %s did not accept connections", addr)
 }
 
 // passwdBody renders a password file with one user.
@@ -309,7 +294,7 @@ func TestDeployLifecycleAgainstARealBroker(t *testing.T) {
 	// A dynamically published host port can be REASSIGNED when the
 	// container restarts; re-resolve it instead of trusting the old one.
 	broker.addr = realBrokerHostPort(t, broker.name, "1883/tcp")
-	waitForRealBroker(t, broker.addr)
+	brokertest.WaitReady(t, broker.addr)
 	if err := realConnect(t, broker.addr, username, password); err != nil {
 		t.Fatalf("the deployed user cannot connect after the restart: %v", err)
 	}
@@ -358,7 +343,7 @@ func TestDeployLifecycleAgainstARealBroker(t *testing.T) {
 	}
 	// Same dynamic-port caveat as the restart above.
 	broker.addr = realBrokerHostPort(t, broker.name, "1883/tcp")
-	waitForRealBroker(t, broker.addr)
+	brokertest.WaitReady(t, broker.addr)
 	if err := realConnect(t, broker.addr, username, password); err != nil {
 		t.Fatalf("the previous user cannot connect after the recovery: %v", err)
 	}

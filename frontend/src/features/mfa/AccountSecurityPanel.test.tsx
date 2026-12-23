@@ -111,6 +111,7 @@ describe('AccountSecurityPanel — MFA disabled user', () => {
       />,
     )
 
+    await user.type(screen.getByLabelText(/account password/i), 'secret-password')
     await user.click(screen.getByRole('button', { name: /enable mfa/i }))
 
     await screen.findByTestId('qr-code')
@@ -125,9 +126,38 @@ describe('AccountSecurityPanel — MFA disabled user', () => {
         expect.objectContaining({
           method: 'POST',
           headers: expect.objectContaining({ Authorization: `Bearer ${token}` }),
+          body: JSON.stringify({ password: 'secret-password' }),
         }),
       )
     })
+  })
+
+  it('a wrong password shows the error and keeps the session', async () => {
+    const fetchMock = installFetchMock({
+      'POST /api/v1/auth/mfa/setup': () => jsonResponse({ error: 'invalid credentials' }, { status: 401 }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const user = userEvent.setup()
+    render(<AccountSecurityPanel token={token} currentUser={mfaDisabledUser} onLogout={onLogout} />)
+
+    await user.type(screen.getByLabelText(/account password/i), 'nope')
+    await user.click(screen.getByRole('button', { name: /enable mfa/i }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/invalid credentials/i)
+    expect(onLogout).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('qr-code')).not.toBeInTheDocument()
+  })
+
+  it('does not start the setup without a password', async () => {
+    const fetchMock = installFetchMock({})
+    vi.stubGlobal('fetch', fetchMock)
+
+    const user = userEvent.setup()
+    render(<AccountSecurityPanel token={token} currentUser={mfaDisabledUser} onLogout={onLogout} />)
+    await user.click(screen.getByRole('button', { name: /enable mfa/i }))
+
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('Confirm & enable button is disabled until the saved-codes checkbox is checked', async () => {
@@ -145,6 +175,7 @@ describe('AccountSecurityPanel — MFA disabled user', () => {
       />,
     )
 
+    await user.type(screen.getByLabelText(/account password/i), 'secret-password')
     await user.click(screen.getByRole('button', { name: /enable mfa/i }))
     await screen.findByTestId('qr-code')
 
@@ -178,6 +209,7 @@ describe('AccountSecurityPanel — MFA disabled user', () => {
       />,
     )
 
+    await user.type(screen.getByLabelText(/account password/i), 'secret-password')
     await user.click(screen.getByRole('button', { name: /enable mfa/i }))
     await screen.findByTestId('qr-code')
 
@@ -213,6 +245,7 @@ describe('AccountSecurityPanel — MFA disabled user', () => {
       />,
     )
 
+    await user.type(screen.getByLabelText(/account password/i), 'secret-password')
     await user.click(screen.getByRole('button', { name: /enable mfa/i }))
     await screen.findByTestId('qr-code')
 
@@ -245,6 +278,7 @@ describe('AccountSecurityPanel — MFA disabled user', () => {
       />,
     )
 
+    await user.type(screen.getByLabelText(/account password/i), 'secret-password')
     await user.click(screen.getByRole('button', { name: /enable mfa/i }))
     await screen.findByTestId('qr-code')
 
@@ -271,6 +305,7 @@ describe('AccountSecurityPanel — MFA disabled user', () => {
       />,
     )
 
+    await user.type(screen.getByLabelText(/account password/i), 'secret-password')
     await user.click(screen.getByRole('button', { name: /enable mfa/i }))
     await screen.findByTestId('qr-code')
 

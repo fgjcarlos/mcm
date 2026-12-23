@@ -154,6 +154,7 @@ try {
   await openNavigationGroup('Panel administration')
   await page.locator('nav a[href="/account"]').click()
   const enrollment = page.waitForResponse((response) => response.url().endsWith('/auth/mfa/setup'))
+  await page.getByLabel('Account password').fill('ui-test-password')
   await page.getByRole('button', { name: 'Enable MFA', exact: true }).click()
   secret = (await (await enrollment).json()).secret
   await page.getByLabel('I have saved my recovery codes in a safe place').check()
