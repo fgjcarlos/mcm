@@ -182,6 +182,22 @@ describe('ListenersPanel', () => {
     expect(apply).toBeEnabled()
   })
 
+  it('says why listeners cannot be applied and keeps Apply disabled', async () => {
+    const reason = 'MCM cannot write the broker configuration: set MCM_MOSQUITTO_CONFIG_DIR'
+    vi.stubGlobal('fetch', installFetchMock({
+      ...baseRoutes(),
+      'GET /api/v1/listeners': () => jsonResponse({ specs: initialSpecs, apply_unavailable_reason: reason }),
+      'POST /api/v1/listeners/preview': () => jsonResponse({ ...preview, needs_restart: false }),
+    }))
+
+    render(<ListenersPanel token="tok" onLogout={() => {}} role="admin" />)
+    expect(await screen.findByText(new RegExp(reason))).toBeInTheDocument()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Preview' }))
+    await screen.findByText('revision-123')
+    expect(screen.queryByLabelText('MFA code')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Apply (restart required)' })).toBeDisabled()
+  })
+
   it('apply with confirm succeeds, calls listeners list refresh', async () => {
     const fetchMock = installFetchMock({
       ...baseRoutes(),

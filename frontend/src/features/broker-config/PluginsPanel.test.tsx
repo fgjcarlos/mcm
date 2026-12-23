@@ -214,6 +214,34 @@ describe('PluginsPanel', () => {
     expect(await screen.findByText(/Plugins applied/)).toBeInTheDocument()
   })
 
+  it.each([
+    ['active_verified', 'status', /Plugins applied\. The broker was restarted, so the plugins are active\./],
+    ['pending_activation', 'status', /only reloaded/],
+    ['rolled_back', 'alert', /did not activate; the previous configuration was restored/],
+    ['rollback_failed', 'alert', /rollback failed; manual recovery is required/],
+    ['failed', 'alert', /apply failed; check the broker/],
+    ['', 'status', /activation status is unknown/],
+  ])('reports the real outcome of an apply that ended as "%s"', async (status, role, message) => {
+    globalThis.fetch = installFetchMock({
+      ...stepUpRoute,
+      'GET /api/v1/broker/plugins': () => jsonResponse(pluginsResponse(storedPlugins)),
+      'POST /api/v1/broker/plugins/preview': () =>
+        jsonResponse({ revision_id: 'revision-1', kind: 'plugins', reload_kind: 'restart', requires_restart: false, conf_diff: '+plugin' }),
+      'POST /api/v1/broker/plugins/apply': () => jsonResponse({ id: 9, status, kind: 'plugins' }),
+    }) as unknown as typeof fetch
+
+    render(<PluginsPanel token="token" onLogout={() => {}} role="admin" />)
+    await waitFor(() => expect(screen.getByLabelText('Module dynamic-security')).toBeInTheDocument())
+    await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
+    await screen.findByRole('button', { name: 'Apply' })
+    await confirmMFA()
+    await userEvent.click(screen.getByRole('button', { name: 'Apply' }))
+
+    const outcome = await screen.findByText(message)
+    expect(outcome.closest('[role="status"], [role="alert"]')).toHaveAttribute('role', role)
+    if (status !== 'active_verified') expect(screen.queryByText(/Plugins applied/)).not.toBeInTheDocument()
+  })
+
   it('sends the recent MFA proof with the plugin apply and blocks Apply until it exists', async () => {
     const applyHeaders: HeadersInit[] = []
     globalThis.fetch = installFetchMock({

@@ -42,6 +42,10 @@ var (
 	ErrListenerComposeUnmapped = errors.New("listener port is not mapped by compose")
 	// ErrListenerApplyInProgress is returned when another listener apply is active.
 	ErrListenerApplyInProgress = errors.New("listener apply in progress")
+	// ErrListenerApplyUnavailable is returned when MCM has no way to write the
+	// broker configuration or to restart the broker, so an apply would change
+	// nothing.
+	ErrListenerApplyUnavailable = errors.New("listener apply is not available")
 )
 
 // ListenerRepository persists listener specification rows.
@@ -135,10 +139,8 @@ func WithListenerRevisionID(newRevisionID func() (string, error)) ListenerServic
 }
 
 // WithListenerConfWriter injects the broker conf writer used to splice
-// listener directives into mosquitto.conf. When w is nil the apply path
-// falls back to the legacy behaviour (restart + SQLite only); this
-// matches the dev compose default where MCM_MOSQUITTO_CONFIG_DIR is
-// unset and there is nothing to splice.
+// listener directives into mosquitto.conf. Without one the service refuses
+// every apply with ErrListenerApplyUnavailable.
 func WithListenerConfWriter(w ListenerConfWriter) ListenerServiceOption {
 	return func(s *ListenerService) {
 		s.confWriter = w
@@ -192,7 +194,9 @@ type ListenerService struct {
 	previews      map[string]previewEntry
 }
 
-// NewListenerService constructs a listener preview and apply service.
+// NewListenerService constructs a listener preview and apply service. A nil
+// restartRunner means that MCM cannot restart the broker: the service then
+// refuses every apply.
 func NewListenerService(store ListenerRepository, composeReader ComposeReader, restartRunner ListenerRestartRunner, auditFn ListenerAuditFunc, opts ...ListenerServiceOption) *ListenerService {
 	s := &ListenerService{
 		store:         store,
@@ -203,13 +207,23 @@ func NewListenerService(store ListenerRepository, composeReader ComposeReader, r
 		newRevisionID: newListenerRevisionID,
 		previews:      make(map[string]previewEntry),
 	}
-	if s.restartRunner == nil {
-		s.restartRunner = &NoopRestartRunner{}
-	}
 	for _, opt := range opts {
 		opt(s)
 	}
 	return s
+}
+
+// ApplyUnavailableReason explains which setting MCM misses to apply a listener
+// change. It is empty when an apply is possible.
+func (s *ListenerService) ApplyUnavailableReason() string {
+	switch {
+	case s.confWriter == nil:
+		return "MCM cannot write the broker configuration: set MCM_MOSQUITTO_CONFIG_DIR"
+	case s.restartRunner == nil:
+		return "MCM cannot restart the broker: configure a deploy mode and set MCM_MOSQUITTO_DEPLOY_RESTART_COMMAND, MCM_MOSQUITTO_DEPLOY_CONTAINER_NAME or MCM_MOSQUITTO_COMPOSE_PATH"
+	default:
+		return ""
+	}
 }
 
 // List returns listener specifications currently persisted by the repository.
@@ -308,10 +322,11 @@ func (s *ListenerService) Preview(ctx context.Context, desired []listeners.Liste
 	return result, nil
 }
 
-// Apply restarts the broker if necessary and persists the immutable preview rows.
+// Apply restarts the broker and persists the immutable preview rows.
 //
-// The contract is split into three ordered steps when a conf writer is
-// configured:
+// It is refused with ErrListenerApplyUnavailable, leaving the preview valid,
+// when MCM cannot write mosquitto.conf or cannot restart the broker. Otherwise
+// the contract is split into three ordered steps:
 //
 //  1. Snapshot the current mosquitto.conf bytes BEFORE writing anything.
 //  2. Splice the rendered listener directives into mosquitto.conf via
@@ -322,10 +337,6 @@ func (s *ListenerService) Preview(ctx context.Context, desired []listeners.Liste
 //     is restored BEFORE the function returns, so the broker never sees a
 //     half-applied configuration. SQLite is not touched on the rollback
 //     path either, so the preview remains valid for retry.
-//
-// When no conf writer is configured the legacy behaviour (restart +
-// SQLite) is preserved. This matches the dev compose default where
-// MCM_MOSQUITTO_CONFIG_DIR is unset and there is nothing to splice.
 func (s *ListenerService) Apply(ctx context.Context, revisionID string, confirm bool) error {
 	now := s.clock().UTC()
 	s.mu.Lock()
@@ -346,6 +357,10 @@ func (s *ListenerService) Apply(ctx context.Context, revisionID string, confirm 
 	if entry.result.NeedsRestart && !confirm {
 		s.mu.Unlock()
 		return ErrListenerRestartNotConfirmed
+	}
+	if reason := s.ApplyUnavailableReason(); reason != "" {
+		s.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrListenerApplyUnavailable, reason)
 	}
 	if s.inProgress {
 		s.mu.Unlock()
@@ -374,22 +389,15 @@ func (s *ListenerService) Apply(ctx context.Context, revisionID string, confirm 
 		return fmt.Errorf("%w: %s", ErrListenerRestartFailed, resolveIssues[0].Message)
 	}
 
-	var snapshotTaken bool
-	var snapshotBytes []byte
-	if s.confWriter != nil {
-		snapshotBytes, err = s.confWriter.Snapshot()
-		if err != nil {
-			return fmt.Errorf("%w: snapshot mosquitto.conf: %v", ErrListenerRestartFailed, err)
+	snapshot, err := s.confWriter.Snapshot()
+	if err != nil {
+		return fmt.Errorf("%w: snapshot mosquitto.conf: %v", ErrListenerRestartFailed, err)
+	}
+	if writeErr := s.confWriter.Write(specs); writeErr != nil {
+		if restoreErr := s.confWriter.Restore(snapshot); restoreErr != nil {
+			return fmt.Errorf("%w: write mosquitto.conf: %v (restore also failed: %v)", ErrListenerRestartFailed, writeErr, restoreErr)
 		}
-		snapshotTaken = true
-		if writeErr := s.confWriter.Write(specs); writeErr != nil {
-			if snapshotTaken {
-				if restoreErr := s.confWriter.Restore(snapshotBytes); restoreErr != nil {
-					return fmt.Errorf("%w: write mosquitto.conf: %v (restore also failed: %v)", ErrListenerRestartFailed, writeErr, restoreErr)
-				}
-			}
-			return fmt.Errorf("%w: write mosquitto.conf: %v", ErrListenerRestartFailed, writeErr)
-		}
+		return fmt.Errorf("%w: write mosquitto.conf: %v", ErrListenerRestartFailed, writeErr)
 	}
 
 	target := ""
@@ -398,25 +406,21 @@ func (s *ListenerService) Apply(ctx context.Context, revisionID string, confirm 
 	}
 	restartErr := s.restartRunner.Restart(ctx, target)
 	if restartErr != nil {
-		if snapshotTaken {
-			if restoreErr := s.confWriter.Restore(snapshotBytes); restoreErr != nil {
-				return fmt.Errorf("%w: %v (restore also failed: %v)", ErrListenerRestartFailed, restartErr, restoreErr)
-			}
+		if restoreErr := s.confWriter.Restore(snapshot); restoreErr != nil {
+			return fmt.Errorf("%w: %v (restore also failed: %v)", ErrListenerRestartFailed, restartErr, restoreErr)
 		}
 		return fmt.Errorf("%w: %v", ErrListenerRestartFailed, restartErr)
 	}
 
 	if err := s.store.ReplaceAllListenerSpecs(ctx, entry.rows); err != nil {
-		if snapshotTaken {
-			if restoreErr := s.confWriter.Restore(snapshotBytes); restoreErr != nil {
-				return fmt.Errorf("replace listener specs: %w (restore also failed: %w)", err, restoreErr)
-			}
-			recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), listenerRecoveryTimeout)
-			recoveryErr := s.restartRunner.Restart(recoveryCtx, target)
-			cancel()
-			if recoveryErr != nil {
-				return fmt.Errorf("replace listener specs: %w (compensating restart also failed: %w)", err, recoveryErr)
-			}
+		if restoreErr := s.confWriter.Restore(snapshot); restoreErr != nil {
+			return fmt.Errorf("replace listener specs: %w (restore also failed: %w)", err, restoreErr)
+		}
+		recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), listenerRecoveryTimeout)
+		recoveryErr := s.restartRunner.Restart(recoveryCtx, target)
+		cancel()
+		if recoveryErr != nil {
+			return fmt.Errorf("replace listener specs: %w (compensating restart also failed: %w)", err, recoveryErr)
 		}
 		return fmt.Errorf("replace listener specs: %w", err)
 	}

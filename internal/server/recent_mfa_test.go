@@ -313,16 +313,16 @@ func TestRecentMFARequiredForEveryApplyRoute(t *testing.T) {
 	}
 	cases := []struct {
 		path    string
-		cert    bool
+		control bool
 		prepare func(t *testing.T, app *App, token string) prepared
 	}{
-		{path: "/api/v1/listeners/apply", prepare: func(t *testing.T, app *App, token string) prepared {
+		{path: "/api/v1/listeners/apply", control: true, prepare: func(t *testing.T, app *App, token string) prepared {
 			preview := listenerPreview(t, app, token)
 			// A rejected apply that consumed the preview would make the
 			// verified apply fail with 409.
 			return prepared{body: `{"revision_id":"` + preview.RevisionID + `","confirm":true}`}
 		}},
-		{path: "/api/v1/broker/certificates/apply", cert: true, prepare: func(t *testing.T, app *App, token string) prepared {
+		{path: "/api/v1/broker/certificates/apply", control: true, prepare: func(t *testing.T, app *App, token string) prepared {
 			material := newCertificateMaterial(t, "broker.example.com", time.Now().UTC().Add(-time.Hour), time.Now().UTC().Add(90*24*time.Hour))
 			upload := httptest.NewRecorder()
 			app.Handler().ServeHTTP(upload, authedRequest(http.MethodPost, "/api/v1/broker/certificates/profiles/production/revisions", material.uploadBody(t, "production"), token))
@@ -348,8 +348,8 @@ func TestRecentMFARequiredForEveryApplyRoute(t *testing.T) {
 		t.Run(tc.path, func(t *testing.T) {
 			var app *App
 			var store *storage.Store
-			if tc.cert {
-				app, store = newCertificateTestApp(t)
+			if tc.control {
+				app, store = newTestApp(t, withBrokerControl(t))
 			} else {
 				app, store = newTestApp(t)
 			}

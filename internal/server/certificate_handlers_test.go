@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/fgjcarlos/mcm/internal/auth"
-	"github.com/fgjcarlos/mcm/internal/config"
 	"github.com/fgjcarlos/mcm/internal/storage"
 )
 
@@ -102,9 +101,7 @@ func newCertificateMaterial(t *testing.T, commonName string, notBefore time.Time
 // newCertificateTestApp returns an app with the certificate surface enabled.
 func newCertificateTestApp(t *testing.T) (*App, *storage.Store) {
 	t.Helper()
-	return newTestApp(t, func(cfg *config.Config) {
-		cfg.Mosquitto.ConfigDir = t.TempDir()
-	})
+	return newTestApp(t, withBrokerControl(t))
 }
 
 func TestCertificateUploadStoresTheRevisionWithoutLeakingTheKey(t *testing.T) {

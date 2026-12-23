@@ -34,8 +34,9 @@ same gates (recent MFA, activation verification with rollback). See
 | Apply MQTT users/ACL changes | Admin | Yes |
 | Apply listeners, certificate material, bridges or plugins | Admin | Yes |
 | Apply or adopt the Dynamic Security backend | Admin | Yes |
+| Create, edit, delete or reset the password of a panel operator | Admin | Yes |
 
-Every apply route requires recent MFA, and so does the Dynamic Security adoption. Sensitive operations ask the operator to confirm a second factor first. `POST /api/v1/auth/mfa/step-up` exchanges an unused TOTP code for a short-lived proof.
+Every apply route requires recent MFA, and so do the Dynamic Security adoption and the management of panel operators. The first administrator therefore enables MFA before adding anyone else. Sensitive operations ask the operator to confirm a second factor first. `POST /api/v1/auth/mfa/step-up` exchanges an unused TOTP code for a short-lived proof.
 
 ```bash
 curl -sS -X POST http://localhost:8080/api/v1/auth/mfa/step-up \
@@ -61,6 +62,15 @@ The proof is a JWT with a dedicated `action_mfa` purpose. It is **not** an acces
 Send the proof in the `X-MCM-MFA` header alongside the original bearer token. Keep it in browser memory only — do not store it in `localStorage` and do not log it.
 
 In the UI, open **Panel administration → Account**. With MFA enabled, the *Recent MFA confirmation* form asks for an authenticator code and reports that the session is confirmed for up to five minutes. A code already used to confirm the enrollment or to sign in cannot be reused within the same 30-second window; wait for the next one.
+
+## Listeners and certificates need broker control
+
+Applying a listener change writes `mosquitto.conf` and restarts the broker; activating a certificate restarts it too. MCM refuses the apply with 503, and changes nothing, when it cannot do that. The listeners screen then shows which setting is missing:
+
+- `MCM_MOSQUITTO_CONFIG_DIR` gives MCM access to `mosquitto.conf`. Both bundled Compose files leave it unset.
+- A deploy mode, plus one restart mechanism: `MCM_MOSQUITTO_COMPOSE_PATH`, `MCM_MOSQUITTO_DEPLOY_CONTAINER_NAME` (`docker` mode) or `MCM_MOSQUITTO_DEPLOY_RESTART_COMMAND` (`file` mode). The Compose path wins when several are set.
+
+The quickstart stack already names its broker container, so setting `MCM_MOSQUITTO_CONFIG_DIR=/var/lib/mosquitto-config` is enough there. An applied listener change means that the broker was restarted with the new file; MCM does not test the new ports. Publish them in the Compose file as well.
 
 ## Configuration copies are not full backups
 

@@ -24,7 +24,20 @@ function installFetchMock(routes: Record<string, RouteHandler>) {
   })
 }
 
+const stepUpRoute: Record<string, RouteHandler> = {
+  'POST /api/v1/auth/mfa/step-up': () =>
+    jsonResponse({ proof: 'recent-proof', expires_at: new Date(Date.now() + 300000).toISOString() }),
+}
+
+async function confirmMFA() {
+  const user = userEvent.setup()
+  await user.type(await screen.findByLabelText('MFA code'), '123456')
+  await user.click(screen.getByRole('button', { name: 'Verify MFA' }))
+  await screen.findByText(/MFA confirmed/)
+}
+
 const baseRoutes: Record<string, RouteHandler> = {
+  ...stepUpRoute,
   'GET /api/v1/admin-users': () =>
     jsonResponse([
       {
@@ -269,6 +282,7 @@ describe('AdminUsersPanel', () => {
       vi.stubGlobal('fetch', installFetchMock(createRoutes))
 
       render(<AdminUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+      await confirmMFA()
 
       // Open create form
       const addBtn = await screen.findByRole('button', { name: 'Add User' })
@@ -309,6 +323,7 @@ describe('AdminUsersPanel', () => {
       vi.stubGlobal('fetch', installFetchMock(createRoutes))
 
       render(<AdminUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+      await confirmMFA()
 
       const addBtn = await screen.findByRole('button', { name: 'Add User' })
       await userEvent.setup().click(addBtn)
@@ -336,6 +351,7 @@ describe('AdminUsersPanel', () => {
       vi.stubGlobal('fetch', installFetchMock(failRoutes))
 
       render(<AdminUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+      await confirmMFA()
 
       // Open create form
       const addBtn = await screen.findByRole('button', { name: 'Add User' })
@@ -373,6 +389,7 @@ describe('AdminUsersPanel', () => {
       vi.stubGlobal('fetch', installFetchMock(createRoutes))
 
       render(<AdminUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+      await confirmMFA()
 
       const addBtn = await screen.findByRole('button', { name: 'Add User' })
       await userEvent.setup().click(addBtn)
@@ -402,6 +419,7 @@ describe('AdminUsersPanel', () => {
       const userState = { disabled: false }
       
       const toggleRoutes: Record<string, RouteHandler> = {
+        ...stepUpRoute,
         'GET /api/v1/admin-users': () =>
           jsonResponse([
             {
@@ -430,6 +448,7 @@ describe('AdminUsersPanel', () => {
       vi.stubGlobal('fetch', installFetchMock(toggleRoutes))
 
       render(<AdminUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+      await confirmMFA()
 
       await screen.findByText('alice')
       // Query for the Disable button and wait for it
@@ -455,6 +474,7 @@ describe('AdminUsersPanel', () => {
       vi.stubGlobal('fetch', installFetchMock(deleteRoutes))
 
       render(<AdminUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+      await confirmMFA()
 
       await screen.findByText('alice')
       const deleteBtn = screen.getByRole('button', { name: 'Delete' })
@@ -506,6 +526,7 @@ describe('AdminUsersPanel', () => {
       vi.stubGlobal('fetch', installFetchMock(guardedDeleteRoutes))
 
       render(<AdminUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+      await confirmMFA()
 
       await screen.findByText('alice')
       const deleteBtn = screen.getByRole('button', { name: 'Delete' })
@@ -546,6 +567,7 @@ describe('AdminUsersPanel', () => {
       vi.stubGlobal('fetch', installFetchMock(forbiddenToggleRoutes))
 
       render(<AdminUsersPanel token="tok" onLogout={onLogout} role="admin" />)
+      await confirmMFA()
 
       await screen.findByText('alice')
       const disableBtn = screen.getByRole('button', { name: 'Disable' })
@@ -569,6 +591,7 @@ describe('AdminUsersPanel', () => {
       vi.stubGlobal('fetch', installFetchMock(forbiddenDeleteRoutes))
 
       render(<AdminUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+      await confirmMFA()
 
       await screen.findByText('alice')
       const deleteBtn = screen.getByRole('button', { name: 'Delete' })
@@ -602,6 +625,7 @@ describe('AdminUsersPanel', () => {
       vi.stubGlobal('fetch', installFetchMock(resetRoutes))
 
       render(<AdminUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+      await confirmMFA()
 
       await screen.findByText('alice')
       const resetBtn = screen.getByRole('button', { name: 'Reset password' })
@@ -632,6 +656,7 @@ describe('AdminUsersPanel', () => {
       vi.stubGlobal('fetch', installFetchMock(resetRoutes))
 
       render(<AdminUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+      await confirmMFA()
 
       await screen.findByText('alice')
       const resetBtn = screen.getByRole('button', { name: 'Reset password' })
@@ -650,6 +675,89 @@ describe('AdminUsersPanel', () => {
     })
   })
 
+  describe('Recent MFA', () => {
+    const mutations = {
+      'POST /api/v1/admin-users': () => jsonResponse({ id: 2, username: 'bob', disabled: false, role: 'operator', created_at: '', updated_at: '', password: 'generated' }, { status: 201 }),
+      'PUT /api/v1/admin-users/1': () => jsonResponse({ id: 1 }),
+      'POST /api/v1/admin-users/1/reset-password': () => jsonResponse({ id: 1, password: 'reset' }),
+      'DELETE /api/v1/admin-users/1': () => new Response(null, { status: 204 }),
+    }
+
+    it('keeps every change disabled until MFA is confirmed', async () => {
+      vi.stubGlobal('fetch', installFetchMock({ ...baseRoutes, ...mutations }))
+      const user = userEvent.setup()
+      render(<AdminUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+      await screen.findByText('alice')
+
+      expect(screen.getByRole('button', { name: 'Disable' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Reset password' })).toBeDisabled()
+      await user.click(screen.getByRole('button', { name: 'Add User' }))
+      expect(screen.getByRole('button', { name: 'Create user' })).toBeDisabled()
+      await user.click(screen.getByRole('button', { name: 'Edit role' }))
+      expect(screen.getByRole('button', { name: 'Save role' })).toBeDisabled()
+      await user.click(screen.getByRole('button', { name: 'Delete' }))
+      expect(screen.getByRole('button', { name: 'Confirm' })).toBeDisabled()
+
+      await confirmMFA()
+      expect(screen.getByRole('button', { name: 'Create user' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Save role' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Confirm' })).toBeEnabled()
+
+      vi.unstubAllGlobals()
+    })
+
+    it('does not ask for MFA from a role that cannot change operators', async () => {
+      vi.stubGlobal('fetch', installFetchMock(baseRoutes))
+      render(<AdminUsersPanel token="tok" onLogout={() => {}} role="auditor" />)
+      await screen.findByText('alice')
+      expect(screen.queryByLabelText('MFA code')).not.toBeInTheDocument()
+      vi.unstubAllGlobals()
+    })
+
+    it('sends the proof with every change', async () => {
+      const fetchMock = installFetchMock({ ...baseRoutes, ...mutations })
+      vi.stubGlobal('fetch', fetchMock)
+      const user = userEvent.setup()
+      render(<AdminUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+      await confirmMFA()
+
+      await user.click(screen.getByRole('button', { name: 'Add User' }))
+      await user.type(screen.getByPlaceholderText('alice'), 'bob')
+      await user.click(screen.getByRole('button', { name: 'Create user' }))
+      await screen.findByText('generated')
+      await user.click(screen.getByRole('button', { name: 'Edit role' }))
+      await user.click(screen.getByRole('button', { name: 'Save role' }))
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Save role' })).not.toBeInTheDocument())
+      await user.click(screen.getByRole('button', { name: 'Disable' }))
+      await user.click(screen.getByRole('button', { name: 'Reset password' }))
+      await screen.findByText('reset')
+      await user.click(screen.getByRole('button', { name: 'Delete' }))
+      await user.click(screen.getByRole('button', { name: 'Confirm' }))
+
+      const changes = () => fetchMock.mock.calls.filter(([url, init]) => String(url).startsWith('/api/v1/admin-users') && init?.method)
+      await waitFor(() => expect(changes().map(([, init]) => init?.method)).toEqual(['POST', 'PUT', 'PUT', 'POST', 'DELETE']))
+      for (const [, init] of changes()) expect(init?.headers).toMatchObject({ 'X-MCM-MFA': 'recent-proof' })
+
+      vi.unstubAllGlobals()
+    })
+
+    it('asks for MFA again when the server rejects the proof', async () => {
+      vi.stubGlobal('fetch', installFetchMock({
+        ...baseRoutes,
+        'PUT /api/v1/admin-users/1': () => jsonResponse({ error: 'recent MFA verification required', code: 'mfa_required' }, { status: 403 }),
+      }))
+      render(<AdminUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+      await confirmMFA()
+      await userEvent.setup().click(screen.getByRole('button', { name: 'Disable' }))
+
+      expect(await screen.findByText('recent MFA verification required')).toBeInTheDocument()
+      expect(screen.getByLabelText('MFA code')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Disable' })).toBeDisabled()
+
+      vi.unstubAllGlobals()
+    })
+  })
+
   describe('Pagination', () => {
     it('pages a long user list, filters it and keeps the row actions on the right user', async () => {
       const many = Array.from({ length: 12 }, (_, i) => ({
@@ -663,12 +771,14 @@ describe('AdminUsersPanel', () => {
       }))
       const putUser11 = vi.fn(() => jsonResponse({ ...many[10], disabled: true }))
       vi.stubGlobal('fetch', installFetchMock({
+        ...stepUpRoute,
         'GET /api/v1/admin-users': () => jsonResponse(many),
         'PUT /api/v1/admin-users/11': putUser11,
       }))
       const user = userEvent.setup()
 
       render(<AdminUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+      await confirmMFA()
 
       expect(await screen.findByText('user01')).toBeInTheDocument()
       expect(screen.getByText('user10')).toBeInTheDocument()

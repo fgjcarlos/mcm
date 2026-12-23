@@ -3,6 +3,8 @@ import { authenticatedFetch, isForbiddenResponseError, isUnauthorizedResponseErr
 import { can, permissionTitle } from '../auth/permissions'
 import { ClientPager } from '../lists/ClientPager'
 import { useClientPage } from '../lists/useClientPage'
+import RecentMFAConfirmation from '../mfa/RecentMFAConfirmation'
+import { isMFARejection, useRecentMFA } from '../mfa/useRecentMFA'
 import { Lamp, Plate } from '../ui/primitives'
 import { bodyText, codeBlock, fieldHint, fieldLabel, leverDanger, leverPrimary, leverSecondary, input, notice, select, tableHead, tableRow } from '../ui/styles'
 
@@ -21,6 +23,10 @@ const ROLES: RoleOption[] = ['viewer', 'auditor', 'operator', 'admin']
 
 function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogout: () => void; role?: string }) {
   const canWrite = can(role, 'adminUser.write')
+  // Every change needs a recent MFA proof; the server refuses it otherwise.
+  const mfa = useRecentMFA(token, onLogout)
+  const canChange = canWrite && Boolean(mfa.proof)
+  const changeTitle = !canWrite ? permissionTitle('adminUser.write') : !mfa.proof ? 'Confirm MFA above first' : undefined
 
   const [users, setUsers]           = useState<AdminUser[]>([])
   const [loading, setLoading]       = useState(true)
@@ -74,6 +80,12 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
     return () => { cancelled = true }
   }, [token, refreshTick, onLogout])
 
+  // forbiddenMessage explains a 403 and drops a proof the server no longer accepts.
+  const forbiddenMessage = (err: unknown) => {
+    if (isMFARejection(err)) mfa.clear()
+    return (err as Error).message
+  }
+
   const handleCreate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (createSubmitting) return
@@ -83,7 +95,7 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
       const res = await authenticatedFetch('/api/v1/admin-users', {
         token, onUnauthorized: onLogout,
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-MCM-MFA': mfa.proof },
         body: JSON.stringify({ username: createUsername.trim(), role: createRole }),
       })
       if (!res.ok) {
@@ -99,7 +111,7 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
       fetchUsers()
     } catch (err) {
       if (isUnauthorizedResponseError(err)) return
-      if (isForbiddenResponseError(err)) { setCreateError((err as Error).message); return }
+      if (isForbiddenResponseError(err)) { setCreateError(forbiddenMessage(err)); return }
       setCreateError('Could not reach the server.')
     } finally {
       setCreateSubmitting(false)
@@ -123,7 +135,7 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
       const res = await authenticatedFetch(`/api/v1/admin-users/${editUserId}`, {
         token, onUnauthorized: onLogout,
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-MCM-MFA': mfa.proof },
         body: JSON.stringify({ username: target.username, role: editRole, disabled: target.disabled }),
       })
       if (!res.ok) {
@@ -135,7 +147,7 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
       fetchUsers()
     } catch (err) {
       if (isUnauthorizedResponseError(err)) return
-      if (isForbiddenResponseError(err)) { setEditError((err as Error).message); return }
+      if (isForbiddenResponseError(err)) { setEditError(forbiddenMessage(err)); return }
       setEditError('Could not reach the server.')
     } finally {
       setEditSubmitting(false)
@@ -147,7 +159,7 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
       const res = await authenticatedFetch(`/api/v1/admin-users/${user.id}`, {
         token, onUnauthorized: onLogout,
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-MCM-MFA': mfa.proof },
         body: JSON.stringify({ username: user.username, role: user.role, disabled: !user.disabled }),
       })
       if (!res.ok) {
@@ -158,7 +170,7 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
       fetchUsers()
     } catch (err) {
       if (isUnauthorizedResponseError(err)) return
-      if (isForbiddenResponseError(err)) { setError((err as Error).message); return }
+      if (isForbiddenResponseError(err)) { setError(forbiddenMessage(err)); return }
       setError('Could not reach the server.')
     }
   }
@@ -166,7 +178,7 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
   const handleResetPassword = async (userId: number) => {
     try {
       const res = await authenticatedFetch(`/api/v1/admin-users/${userId}/reset-password`, {
-        token, onUnauthorized: onLogout, method: 'POST',
+        token, onUnauthorized: onLogout, method: 'POST', headers: { 'X-MCM-MFA': mfa.proof },
       })
       if (!res.ok) {
         const errBody = (await res.json().catch(() => null)) as { error?: string } | null
@@ -178,7 +190,7 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
       setResetUserId(userId)
     } catch (err) {
       if (isUnauthorizedResponseError(err)) return
-      if (isForbiddenResponseError(err)) { setError((err as Error).message); return }
+      if (isForbiddenResponseError(err)) { setError(forbiddenMessage(err)); return }
       setError('Could not reach the server.')
     }
   }
@@ -186,7 +198,7 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
   const handleDelete = async (id: number) => {
     try {
       const res = await authenticatedFetch(`/api/v1/admin-users/${id}`, {
-        token, onUnauthorized: onLogout, method: 'DELETE',
+        token, onUnauthorized: onLogout, method: 'DELETE', headers: { 'X-MCM-MFA': mfa.proof },
       })
       if (!res.ok && res.status !== 204) {
         const errBody = (await res.json().catch(() => null)) as { error?: string } | null
@@ -199,7 +211,7 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
       fetchUsers()
     } catch (err) {
       if (isUnauthorizedResponseError(err)) return
-      if (isForbiddenResponseError(err)) { setError((err as Error).message); return }
+      if (isForbiddenResponseError(err)) { setError(forbiddenMessage(err)); return }
       setError('Could not reach the server.')
     }
   }
@@ -221,6 +233,8 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
           Add User
         </button>
       </div>
+
+      {canWrite ? <RecentMFAConfirmation state={mfa} /> : null}
 
       {error ? (
         <div className={notice.failed}>{error}</div>
@@ -261,7 +275,7 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
               <div className={notice.failed}>{createError}</div>
             ) : null}
             <div className="flex flex-wrap items-center gap-3">
-              <button type="submit" disabled={createSubmitting} className={leverPrimary}>
+              <button type="submit" disabled={createSubmitting || !canChange} title={changeTitle} className={leverPrimary}>
                 {createSubmitting ? 'Creating…' : 'Create user'}
               </button>
               <button type="button" onClick={() => setShowCreate(false)} className={leverSecondary}>
@@ -289,7 +303,7 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
               <div className={notice.failed}>{editError}</div>
             ) : null}
             <div className="flex flex-wrap items-center gap-3">
-              <button type="submit" disabled={editSubmitting} className={leverPrimary}>
+              <button type="submit" disabled={editSubmitting || !canChange} title={changeTitle} className={leverPrimary}>
                 {editSubmitting ? 'Saving…' : 'Save role'}
               </button>
               <button type="button" onClick={() => setEditUserId(null)} className={leverSecondary}>
@@ -335,7 +349,7 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
                     {deleteConfirmId === user.id ? (
                       <span className="inline-flex items-center gap-2">
                         <span className="text-xs text-enamel-soft">Delete?</span>
-                        <button type="button" onClick={() => { void handleDelete(user.id) }} className={leverDanger}>
+                        <button type="button" onClick={() => { void handleDelete(user.id) }} disabled={!canChange} title={changeTitle} className={leverDanger}>
                           Confirm
                         </button>
                         <button type="button" onClick={() => setDeleteConfirmId(null)} className={leverSecondary}>
@@ -351,14 +365,14 @@ function AdminUsersPanel({ token, onLogout, role = '' }: { token: string; onLogo
                           Edit role
                         </button>
                         <button type="button" onClick={() => { void handleToggle(user) }}
-                          disabled={!canWrite}
-                          title={!canWrite ? permissionTitle('adminUser.write') : undefined}
+                          disabled={!canChange}
+                          title={changeTitle}
                           className={leverSecondary}>
                           {user.disabled ? 'Enable' : 'Disable'}
                         </button>
                         <button type="button" onClick={() => { void handleResetPassword(user.id) }}
-                          disabled={!canWrite}
-                          title={!canWrite ? permissionTitle('adminUser.write') : undefined}
+                          disabled={!canChange}
+                          title={changeTitle}
                           className={leverSecondary}>
                           Reset password
                         </button>

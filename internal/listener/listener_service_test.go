@@ -65,11 +65,17 @@ func listenerRow(id string, port int) storage.ListenerSpecRow {
 }
 
 func newTestService(store *inMemoryListenerStore, opts ...ListenerServiceOption) *ListenerService {
-	return NewListenerService(store, nil, &NoopRestartRunner{}, nil, opts...)
+	opts = append([]ListenerServiceOption{WithListenerConfWriter(&fakeConfWriter{})}, opts...)
+	return NewListenerService(store, nil, okRestartRunner{}, nil, opts...)
 }
 
+// okRestartRunner is a broker restart that always succeeds.
+type okRestartRunner struct{}
+
+func (okRestartRunner) Restart(context.Context, string) error { return nil }
+
 func TestListenerService_ComposeAllHostPorts_Disabled(t *testing.T) {
-	svc := NewListenerService(nil, fakeComposeReader{configured: true, disabled: true, ports: []int{1883}}, &NoopRestartRunner{}, nil)
+	svc := NewListenerService(nil, fakeComposeReader{configured: true, disabled: true, ports: []int{1883}}, okRestartRunner{}, nil)
 
 	ports, err := svc.ComposeAllHostPorts(context.Background())
 	if err != nil {
@@ -81,7 +87,7 @@ func TestListenerService_ComposeAllHostPorts_Disabled(t *testing.T) {
 }
 
 func TestListenerService_ComposeAllHostPorts_Sorted(t *testing.T) {
-	svc := NewListenerService(nil, fakeComposeReader{configured: true, ports: []int{8883, 1883, 8083}}, &NoopRestartRunner{}, nil)
+	svc := NewListenerService(nil, fakeComposeReader{configured: true, ports: []int{8883, 1883, 8083}}, okRestartRunner{}, nil)
 
 	ports, err := svc.ComposeAllHostPorts(context.Background())
 	if err != nil {
@@ -124,7 +130,7 @@ func TestListenerService_Preview_ValidationBlocks(t *testing.T) {
 }
 
 func TestListenerService_Preview_ComposeUnmapped(t *testing.T) {
-	svc := NewListenerService(newInMemoryListenerStore(nil), fakeComposeReader{configured: true, ports: []int{1883}}, &NoopRestartRunner{}, nil)
+	svc := NewListenerService(newInMemoryListenerStore(nil), fakeComposeReader{configured: true, ports: []int{1883}}, okRestartRunner{}, nil)
 	_, err := svc.Preview(context.Background(), []listeners.ListenerSpec{listenerSpec("one", 9001)}, PreviewOptions{})
 	if !errors.Is(err, ErrListenerComposeUnmapped) {
 		t.Fatalf("Preview() error = %v, want ErrListenerComposeUnmapped", err)
@@ -132,7 +138,7 @@ func TestListenerService_Preview_ComposeUnmapped(t *testing.T) {
 }
 
 func TestListenerService_Preview_ComposeUnmapped_ConfirmBypasses(t *testing.T) {
-	svc := NewListenerService(newInMemoryListenerStore(nil), fakeComposeReader{configured: true, ports: []int{1883}}, &NoopRestartRunner{}, nil)
+	svc := NewListenerService(newInMemoryListenerStore(nil), fakeComposeReader{configured: true, ports: []int{1883}}, okRestartRunner{}, nil)
 	preview, err := svc.Preview(context.Background(), []listeners.ListenerSpec{listenerSpec("one", 9001)}, PreviewOptions{Confirm: true})
 	if err != nil || len(preview.ComposeStatus.UnmappedPorts) != 1 {
 		t.Fatalf("Preview() = (%+v, %v), want unmapped result without error", preview, err)
@@ -180,7 +186,7 @@ func TestListenerService_Apply_NotConfirmed(t *testing.T) {
 
 func TestListenerService_Apply_RestartFailure(t *testing.T) {
 	store := newInMemoryListenerStore(nil)
-	svc := NewListenerService(store, nil, failingRestartRunner{}, nil, WithListenerRevisionID(func() (string, error) { return "one", nil }))
+	svc := NewListenerService(store, nil, failingRestartRunner{}, nil, WithListenerConfWriter(&fakeConfWriter{}), WithListenerRevisionID(func() (string, error) { return "one", nil }))
 	preview, _ := svc.Preview(context.Background(), []listeners.ListenerSpec{listenerSpec("one", 1883)}, PreviewOptions{})
 	if err := svc.Apply(context.Background(), preview.RevisionID, true); !errors.Is(err, ErrListenerRestartFailed) {
 		t.Fatalf("Apply() error = %v", err)
@@ -219,11 +225,11 @@ func TestListenerService_Apply_RevisionExpired(t *testing.T) {
 
 func TestListenerService_AuditOnApply(t *testing.T) {
 	var calls int
-	svc := NewListenerService(newInMemoryListenerStore(nil), nil, &NoopRestartRunner{}, func(_ context.Context, actor, action, resourceType, resourceID, result string, _ []byte) {
+	svc := NewListenerService(newInMemoryListenerStore(nil), nil, okRestartRunner{}, func(_ context.Context, actor, action, resourceType, resourceID, result string, _ []byte) {
 		if actor == "system" && action == "listener.apply" && resourceType == "listener_config" && resourceID == "one" && result == "applied" {
 			calls++
 		}
-	}, WithListenerRevisionID(func() (string, error) { return "one", nil }))
+	}, WithListenerConfWriter(&fakeConfWriter{}), WithListenerRevisionID(func() (string, error) { return "one", nil }))
 	preview, _ := svc.Preview(context.Background(), []listeners.ListenerSpec{listenerSpec("one", 1883)}, PreviewOptions{})
 	if err := svc.Apply(context.Background(), preview.RevisionID, true); err != nil {
 		t.Fatal(err)
@@ -285,7 +291,7 @@ func (f *fakeConfWriter) Restore(snapshot []byte) error {
 func TestListenerService_Apply_HappyPath_WritesConf(t *testing.T) {
 	store := newInMemoryListenerStore(nil)
 	w := &fakeConfWriter{snapshot: []byte("original-body")}
-	svc := NewListenerService(store, nil, &NoopRestartRunner{}, nil,
+	svc := NewListenerService(store, nil, okRestartRunner{}, nil,
 		WithListenerRevisionID(func() (string, error) { return "one", nil }),
 		WithListenerConfWriter(w),
 	)
@@ -335,7 +341,7 @@ func TestListenerService_Apply_RestartFailure_RollsBackConf(t *testing.T) {
 func TestListenerService_Apply_WriteFailure_NoSQLitePersist(t *testing.T) {
 	store := newInMemoryListenerStore(nil)
 	w := &fakeConfWriter{snapshot: []byte("original-body"), writeErr: errors.New("disk full")}
-	svc := NewListenerService(store, nil, &NoopRestartRunner{}, nil,
+	svc := NewListenerService(store, nil, okRestartRunner{}, nil,
 		WithListenerRevisionID(func() (string, error) { return "one", nil }),
 		WithListenerConfWriter(w),
 	)
@@ -351,20 +357,35 @@ func TestListenerService_Apply_WriteFailure_NoSQLitePersist(t *testing.T) {
 	}
 }
 
-func TestListenerService_Apply_NoConfWriter_PreservesLegacyBehaviour(t *testing.T) {
-	store := newInMemoryListenerStore(nil)
-	svc := NewListenerService(store, nil, &NoopRestartRunner{}, nil,
-		WithListenerRevisionID(func() (string, error) { return "one", nil }),
-	)
-	preview, err := svc.Preview(context.Background(), []listeners.ListenerSpec{listenerSpec("one", 1883)}, PreviewOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.Apply(context.Background(), preview.RevisionID, true); err != nil {
-		t.Fatalf("Apply() error = %v, want nil without conf writer", err)
-	}
-	if rows, _ := store.ListListenerSpecs(context.Background()); len(rows) != 1 {
-		t.Fatalf("stored rows = %d, want 1", len(rows))
+// An apply that cannot reach the broker must change nothing and must not be
+// recorded as applied.
+func TestListenerService_Apply_RefusedWithoutBrokerControl(t *testing.T) {
+	writer := &fakeConfWriter{}
+	for name, tt := range map[string]struct {
+		runner ListenerRestartRunner
+		opts   []ListenerServiceOption
+	}{
+		"no conf writer":    {runner: okRestartRunner{}},
+		"no restart runner": {opts: []ListenerServiceOption{WithListenerConfWriter(writer)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newInMemoryListenerStore(nil)
+			audits := 0
+			svc := NewListenerService(store, nil, tt.runner, func(context.Context, string, string, string, string, string, []byte) { audits++ }, tt.opts...)
+			preview, err := svc.Preview(context.Background(), []listeners.ListenerSpec{listenerSpec("one", 1883)}, PreviewOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.Apply(context.Background(), preview.RevisionID, true); !errors.Is(err, ErrListenerApplyUnavailable) {
+				t.Fatalf("Apply() error = %v, want ErrListenerApplyUnavailable", err)
+			}
+			if svc.ApplyUnavailableReason() == "" {
+				t.Error("ApplyUnavailableReason() is empty")
+			}
+			if rows, _ := store.ListListenerSpecs(context.Background()); len(rows) != 0 || audits != 0 || writer.writeCalls != 0 {
+				t.Errorf("a refused apply left rows = %d, audits = %d, writes = %d", len(rows), audits, writer.writeCalls)
+			}
+		})
 	}
 }
 
@@ -490,7 +511,7 @@ func TestListenerService_Apply_PersistFailure_CompensatingRestartFailure(t *test
 func TestListenerService_Apply_SnapshotFailure_NoSQLitePersist(t *testing.T) {
 	store := newInMemoryListenerStore(nil)
 	w := &fakeConfWriter{snapshotErr: errors.New("read-only fs")}
-	svc := NewListenerService(store, nil, &NoopRestartRunner{}, nil,
+	svc := NewListenerService(store, nil, okRestartRunner{}, nil,
 		WithListenerRevisionID(func() (string, error) { return "one", nil }),
 		WithListenerConfWriter(w),
 	)

@@ -32,6 +32,9 @@ var (
 	ErrInvalidProfileName = errors.New("invalid certificate profile name")
 	// ErrRevisionActive is returned when the requested revision is already active.
 	ErrRevisionActive = errors.New("certificate revision is already active")
+	// ErrRestartUnavailable is returned when MCM has no way to restart the
+	// broker, so the activated material would not be served.
+	ErrRestartUnavailable = errors.New("MCM cannot restart the broker: configure a deploy mode and set MCM_MOSQUITTO_DEPLOY_RESTART_COMMAND, MCM_MOSQUITTO_DEPLOY_CONTAINER_NAME or MCM_MOSQUITTO_COMPOSE_PATH")
 	// ErrInvalidRevision is returned when the stored material cannot be used.
 	ErrInvalidRevision = errors.New("invalid certificate revision")
 )
@@ -144,7 +147,8 @@ func WithCertificateAudit(audit CertificateAuditFunc) ServiceOption {
 	}
 }
 
-// WithCertificateRestarter injects the broker restarter used after an activation.
+// WithCertificateRestarter injects the broker restarter used after an
+// activation. Without one the service refuses every apply.
 func WithCertificateRestarter(restarter BrokerRestarter) ServiceOption {
 	return func(s *Service) {
 		s.restart = restarter
@@ -460,6 +464,9 @@ func (s *Service) Preview(ctx context.Context, actor string, profileName string,
 
 // Apply activates a revision, restarts the broker and verifies the result.
 //
+// It is refused with ErrRestartUnavailable, before any change, when MCM cannot
+// restart the broker: the broker would keep serving the previous material.
+//
 // When the restart or the verification fails the previous material is
 // restored, the broker is restarted again and the revision is marked failed.
 func (s *Service) Apply(ctx context.Context, actor string, profileName string, revisionID string) (ApplyResult, error) {
@@ -471,6 +478,9 @@ func (s *Service) Apply(ctx context.Context, actor string, profileName string, r
 	if current == revision.RevisionID {
 		return ApplyResult{}, ErrRevisionActive
 	}
+	if s.restart == nil {
+		return ApplyResult{}, ErrRestartUnavailable
+	}
 
 	result := ApplyResult{
 		Profile:          profile.Name,
@@ -481,7 +491,7 @@ func (s *Service) Apply(ctx context.Context, actor string, profileName string, r
 		return result, err
 	}
 
-	if err := s.restartBroker(ctx); err != nil {
+	if err := s.restart.Restart(ctx); err != nil {
 		return s.rollback(ctx, actor, profile.Name, revision, current, result, fmt.Sprintf("the broker restart failed: %v", err))
 	}
 	result.Restarted = true
@@ -600,7 +610,7 @@ func (s *Service) rollback(ctx context.Context, actor string, profileName string
 	} else if err := s.store.Deactivate(profileName); err != nil {
 		result.RecoveryNote = fmt.Sprintf("%s; the active material could not be cleared: %v", reason, err)
 	}
-	if err := s.restartBroker(ctx); err != nil {
+	if err := s.restart.Restart(ctx); err != nil {
 		result.RecoveryNote = fmt.Sprintf("%s; the broker restart after the recovery failed: %v", result.RecoveryNote, err)
 	}
 	if err := s.repo.UpdateCertificateRevisionState(ctx, revision.ID, StateFailed, reason, time.Time{}); err != nil {
@@ -614,14 +624,6 @@ func (s *Service) rollback(ctx context.Context, actor string, profileName string
 		"recovered":   result.Recovered,
 	})
 	return result, fmt.Errorf("%s", reason)
-}
-
-// restartBroker restarts the broker when a restarter is configured.
-func (s *Service) restartBroker(ctx context.Context) error {
-	if s.restart == nil {
-		return nil
-	}
-	return s.restart.Restart(ctx)
 }
 
 // verifyProfile verifies every listener bound to the profile.

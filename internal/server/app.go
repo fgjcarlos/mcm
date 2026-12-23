@@ -29,6 +29,7 @@ import (
 	"github.com/fgjcarlos/mcm/internal/listener"
 	listenerwriter "github.com/fgjcarlos/mcm/internal/listener/writer"
 	"github.com/fgjcarlos/mcm/internal/metrics"
+	"github.com/fgjcarlos/mcm/internal/mosquitto"
 	"github.com/fgjcarlos/mcm/internal/mosquitto/catalog"
 	"github.com/fgjcarlos/mcm/internal/mosquitto/certs"
 	"github.com/fgjcarlos/mcm/internal/mosquitto/listeners"
@@ -41,40 +42,39 @@ const currentUserContextKey contextKey = "current_user"
 
 // App wires the HTTP API to storage and auth dependencies.
 type App struct {
-	store                 *storage.Store
-	aclStore              acl.Store
-	tokens                *auth.TokenManager
-	brokerEvents          *BrokerEventHub
-	schemaCache           *jsonSchemaCache
-	alerts                *alerting.WebhookAlerter
-	metrics               *metrics.Registry
-	mosquitto             config.MosquittoConfig
-	cfg                   config.Config
-	deploySvc             deployServicer
-	brokerCfgSvc          brokerConfigServicer
-	brokerCfgCatalog      *catalog.Catalog
-	bridgeSvc             bridgeServicer
-	pluginSvc             pluginServicer
-	dynsecSvc             dynSecServicer
-	listenerSvc           *listener.ListenerService
-	listenerRestartRunner listener.ListenerRestartRunner
-	certificateSvc        *certificate.Service
-	loginLockoutWindow    time.Duration
-	loginMaxAttempts      int
-	auditRetention        time.Duration
-	securityRetention     time.Duration
-	setupTokenDigest      [32]byte
-	setupTokenConfigured  bool
-	trustedProxies        []*net.IPNet
-	frontendFS            fs.FS
-	logger                *slog.Logger
-	now                   func() time.Time
-	lookupMQTTUser        func(context.Context, int64) (storage.MQTTUser, error)
-	brokerLogLimits       brokerlog.Limits
-	brokerLogStateMu      sync.RWMutex
-	brokerLogAvailable    bool
-	brokerLogReason       string
-	brokerLogEntries      []brokerlog.Entry
+	store                *storage.Store
+	aclStore             acl.Store
+	tokens               *auth.TokenManager
+	brokerEvents         *BrokerEventHub
+	schemaCache          *jsonSchemaCache
+	alerts               *alerting.WebhookAlerter
+	metrics              *metrics.Registry
+	mosquitto            config.MosquittoConfig
+	cfg                  config.Config
+	deploySvc            deployServicer
+	brokerCfgSvc         brokerConfigServicer
+	brokerCfgCatalog     *catalog.Catalog
+	bridgeSvc            bridgeServicer
+	pluginSvc            pluginServicer
+	dynsecSvc            dynSecServicer
+	listenerSvc          *listener.ListenerService
+	certificateSvc       *certificate.Service
+	loginLockoutWindow   time.Duration
+	loginMaxAttempts     int
+	auditRetention       time.Duration
+	securityRetention    time.Duration
+	setupTokenDigest     [32]byte
+	setupTokenConfigured bool
+	trustedProxies       []*net.IPNet
+	frontendFS           fs.FS
+	logger               *slog.Logger
+	now                  func() time.Time
+	lookupMQTTUser       func(context.Context, int64) (storage.MQTTUser, error)
+	brokerLogLimits      brokerlog.Limits
+	brokerLogStateMu     sync.RWMutex
+	brokerLogAvailable   bool
+	brokerLogReason      string
+	brokerLogEntries     []brokerlog.Entry
 
 	// loginMFAMu serializes the second login step.
 	loginMFAMu sync.Mutex
@@ -136,38 +136,31 @@ func New(cfg config.Config, store *storage.Store, logger *slog.Logger) (*App, er
 
 	composeReader := deploy.NewComposePortsReader(os.ReadFile, time.Now)
 	composeReader.Configure(cfg.Mosquitto.ComposePath, cfg.Mosquitto.ComposeService)
-	restartRunner := listener.ListenerRestartRunner(&listener.NoopRestartRunner{})
-	if cfg.Mosquitto.ComposePath != "" && cfg.Mosquitto.Deploy.Mode != "" {
-		restartRunner = listener.DockerComposeRestartRunner{
-			ComposePath: cfg.Mosquitto.ComposePath,
-			ServiceName: cfg.Mosquitto.ComposeService,
-		}
-	}
+	restartRunner := brokerRestartRunner(cfg.Mosquitto)
 
 	app := &App{
-		store:                 store,
-		aclStore:              store.ACLStore(),
-		tokens:                auth.NewTokenManager(cfg.Auth.JWTSecret, ttl),
-		brokerEvents:          brokerEvents,
-		brokerLogLimits:       brokerlog.DefaultLimits(),
-		brokerLogReason:       initialBrokerLogReason(cfg.Mosquitto.LogPath),
-		schemaCache:           &jsonSchemaCache{},
-		alerts:                alerting.NewWebhookAlerter(cfg.Alerting, logger),
-		metrics:               mcmMetrics,
-		mosquitto:             cfg.Mosquitto,
-		cfg:                   cfg,
-		listenerRestartRunner: restartRunner,
-		loginLockoutWindow:    loginLockoutWindow,
-		loginMaxAttempts:      cfg.Auth.LoginLockout.MaxAttempts,
-		auditRetention:        auditRetention,
-		securityRetention:     securityRetention,
-		setupTokenDigest:      sha256.Sum256([]byte(cfg.Auth.SetupToken)),
-		setupTokenConfigured:  cfg.Auth.SetupToken != "",
-		trustedProxies:        trustedProxies,
-		logger:                logger,
-		now:                   time.Now,
-		lookupMQTTUser:        store.GetMQTTUser,
-		userPasswords:         make(map[string]string),
+		store:                store,
+		aclStore:             store.ACLStore(),
+		tokens:               auth.NewTokenManager(cfg.Auth.JWTSecret, ttl),
+		brokerEvents:         brokerEvents,
+		brokerLogLimits:      brokerlog.DefaultLimits(),
+		brokerLogReason:      initialBrokerLogReason(cfg.Mosquitto.LogPath),
+		schemaCache:          &jsonSchemaCache{},
+		alerts:               alerting.NewWebhookAlerter(cfg.Alerting, logger),
+		metrics:              mcmMetrics,
+		mosquitto:            cfg.Mosquitto,
+		cfg:                  cfg,
+		loginLockoutWindow:   loginLockoutWindow,
+		loginMaxAttempts:     cfg.Auth.LoginLockout.MaxAttempts,
+		auditRetention:       auditRetention,
+		securityRetention:    securityRetention,
+		setupTokenDigest:     sha256.Sum256([]byte(cfg.Auth.SetupToken)),
+		setupTokenConfigured: cfg.Auth.SetupToken != "",
+		trustedProxies:       trustedProxies,
+		logger:               logger,
+		now:                  time.Now,
+		lookupMQTTUser:       store.GetMQTTUser,
+		userPasswords:        make(map[string]string),
 	}
 	listenerOpts := []listener.ListenerServiceOption{}
 	if cfg.Mosquitto.ConfigDir != "" {
@@ -194,18 +187,19 @@ func New(cfg config.Config, store *storage.Store, logger *slog.Logger) (*App, er
 		if brokerConfigDir == "" {
 			brokerConfigDir = defaultBrokerConfigDir
 		}
-		app.certificateSvc = certificate.NewService(
-			certs.NewStore(certsRoot),
-			store,
+		certificateOpts := []certificate.ServiceOption{
 			certificate.WithCertificateAudit(app.recordListenerAudit),
-			certificate.WithCertificateRestarter(certificateRestartAdapter{
-				runner: restartRunner,
-				target: cfg.Mosquitto.ComposeService,
-			}),
 			certificate.WithCertificateBindings(store),
 			certificate.WithBrokerHost(cfg.Mosquitto.Host),
 			certificate.WithBrokerCertsDir(filepath.Join(brokerConfigDir, "certs")),
-		)
+		}
+		if restartRunner != nil {
+			certificateOpts = append(certificateOpts, certificate.WithCertificateRestarter(certificateRestartAdapter{
+				runner: restartRunner,
+				target: cfg.Mosquitto.ComposeService,
+			}))
+		}
+		app.certificateSvc = certificate.NewService(certs.NewStore(certsRoot), store, certificateOpts...)
 		listenerOpts = append(listenerOpts, listener.WithListenerCertificateResolver(app.certificateSvc))
 	}
 	app.listenerSvc = listener.NewListenerService(store, composeReader, restartRunner, app.recordListenerAudit, listenerOpts...)
@@ -216,6 +210,34 @@ func New(cfg config.Config, store *storage.Store, logger *slog.Logger) (*App, er
 // the operator does not pin one.
 const defaultBrokerConfigDir = "/mosquitto/config"
 
+// brokerRestartRunner returns how this deployment restarts the broker, or nil
+// when it cannot. The Compose file wins when it is configured; otherwise the
+// deploy applier restarts the broker with the mechanism the bridges and the
+// plugins already use.
+func brokerRestartRunner(cfg config.MosquittoConfig) listener.ListenerRestartRunner {
+	if cfg.Deploy.Mode == "" {
+		return nil
+	}
+	if cfg.ComposePath != "" {
+		return listener.DockerComposeRestartRunner{ComposePath: cfg.ComposePath, ServiceName: cfg.ComposeService}
+	}
+	if restarter, ok := buildApplier(cfg.Deploy).(mosquitto.BrokerRestarter); ok && restarter.CanRestart() {
+		return applierRestartRunner{restarter: restarter}
+	}
+	return nil
+}
+
+// applierRestartRunner restarts the broker through the deploy applier, which
+// already knows its target.
+type applierRestartRunner struct {
+	restarter mosquitto.BrokerRestarter
+}
+
+// Restart restarts the configured broker.
+func (r applierRestartRunner) Restart(ctx context.Context, _ string) error {
+	return r.restarter.RestartBroker(ctx)
+}
+
 // certificateRestartAdapter adapts the listener restart runner to the
 // certificate service contract.
 type certificateRestartAdapter struct {
@@ -225,9 +247,6 @@ type certificateRestartAdapter struct {
 
 // Restart restarts the broker so it serves the new certificate material.
 func (a certificateRestartAdapter) Restart(ctx context.Context) error {
-	if a.runner == nil {
-		return nil
-	}
 	return a.runner.Restart(ctx, a.target)
 }
 
@@ -447,10 +466,11 @@ func (a *App) Handler() http.Handler {
 	mux.Handle("POST /api/v1/auth/mfa/verify", a.requireAuth(http.HandlerFunc(a.handleMFAVerify)))
 	mux.Handle("DELETE /api/v1/auth/mfa", a.requireAuth(http.HandlerFunc(a.handleMFADisable)))
 	mux.Handle("GET /api/v1/admin-users", a.requireRole(auth.RoleAuditor, http.HandlerFunc(a.handleListAdminUsers)))
-	mux.Handle("POST /api/v1/admin-users", a.requireRole(auth.RoleAdmin, http.HandlerFunc(a.handleCreateAdminUser)))
+	mux.Handle("POST /api/v1/admin-users", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(a.handleCreateAdminUser))))
 	mux.Handle("GET /api/v1/admin-users/{id}", a.requireRole(auth.RoleAuditor, http.HandlerFunc(a.handleGetAdminUser)))
-	mux.Handle("PUT /api/v1/admin-users/{id}", a.requireRole(auth.RoleAdmin, http.HandlerFunc(a.handleUpdateAdminUser)))
-	mux.Handle("DELETE /api/v1/admin-users/{id}", a.requireRole(auth.RoleAdmin, http.HandlerFunc(a.handleDeleteAdminUser)))
+	mux.Handle("PUT /api/v1/admin-users/{id}", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(a.handleUpdateAdminUser))))
+	mux.Handle("DELETE /api/v1/admin-users/{id}", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(a.handleDeleteAdminUser))))
+	mux.Handle("POST /api/v1/admin-users/{id}/reset-password", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(a.handleResetAdminUserPassword))))
 	mux.Handle("GET /api/v1/json-schemas", a.requireRole(auth.RoleAuditor, http.HandlerFunc(a.handleListJSONSchemas)))
 	mux.Handle("POST /api/v1/json-schemas", a.requireRole(auth.RoleOperator, http.HandlerFunc(a.handleCreateJSONSchema)))
 	mux.Handle("PUT /api/v1/json-schemas/{id}", a.requireRole(auth.RoleOperator, http.HandlerFunc(a.handleUpdateJSONSchema)))
@@ -598,6 +618,13 @@ type adminUserResponse struct {
 	MFAEnabled bool      `json:"mfa_enabled"`
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// adminUserWithPasswordResponse carries a generated password. It is the only
+// time the password is readable.
+type adminUserWithPasswordResponse struct {
+	adminUserResponse
+	Password string `json:"password"`
 }
 
 type errorResponse struct {
@@ -982,11 +1009,23 @@ func (a *App) handleListAdminUsers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
+// handleCreateAdminUser handles POST /api/v1/admin-users. Without a password in
+// the request it generates one and returns it, once.
 func (a *App) handleCreateAdminUser(w http.ResponseWriter, r *http.Request) {
 	req, ok := decodeAdminUserRequest(w, r)
 	if !ok {
 		a.recordAuditFromRequest(r, "admin_user.create", "admin_user", "", "failure", map[string]any{"reason": "invalid_request"})
 		return
+	}
+
+	generated := req.Password == ""
+	if generated {
+		password, err := generatePassword()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
+			return
+		}
+		req.Password = password
 	}
 
 	passwordHash, err := auth.HashPassword(req.Password)
@@ -1009,7 +1048,60 @@ func (a *App) handleCreateAdminUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	a.recordAuditFromRequest(r, "admin_user.create", "admin_user", strconv.FormatInt(user.ID, 10), "success", map[string]any{"username": user.Username, "disabled": user.Disabled})
+	if generated {
+		writeAdminUserPassword(w, http.StatusCreated, user, req.Password)
+		return
+	}
 	writeJSON(w, http.StatusCreated, toAdminUserResponse(user))
+}
+
+// handleResetAdminUserPassword handles POST /api/v1/admin-users/{id}/reset-password.
+// It replaces the password with a generated one and returns it, once.
+func (a *App) handleResetAdminUserPassword(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseIDParam(w, r)
+	if !ok {
+		return
+	}
+	resourceID := strconv.FormatInt(id, 10)
+
+	current, err := a.store.GetAdminUserByID(r.Context(), id)
+	if errors.Is(err, storage.ErrUserNotFound) {
+		a.recordAuditFromRequest(r, "admin_user.reset_password", "admin_user", resourceID, "failure", map[string]any{"reason": "admin user not found"})
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: "admin user not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
+		return
+	}
+	password, err := generatePassword()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
+		return
+	}
+	passwordHash, err := auth.HashPassword(password)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
+		return
+	}
+	user, err := a.store.UpdateAdminUser(r.Context(), id, storage.UpdateAdminUserParams{
+		Username:     current.Username,
+		PasswordHash: &passwordHash,
+		Disabled:     current.Disabled,
+		Role:         current.Role,
+	})
+	if err != nil {
+		a.recordAuditFromRequest(r, "admin_user.reset_password", "admin_user", resourceID, "failure", map[string]any{"username": current.Username, "reason": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
+		return
+	}
+	a.recordAuditFromRequest(r, "admin_user.reset_password", "admin_user", resourceID, "success", map[string]any{"username": user.Username})
+	writeAdminUserPassword(w, http.StatusOK, user, password)
+}
+
+func writeAdminUserPassword(w http.ResponseWriter, status int, user storage.AdminUser, password string) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, status, adminUserWithPasswordResponse{adminUserResponse: toAdminUserResponse(user), Password: password})
 }
 
 func (a *App) handleGetAdminUser(w http.ResponseWriter, r *http.Request) {
@@ -1467,10 +1559,6 @@ func decodeAdminUserRequest(w http.ResponseWriter, r *http.Request) (adminUserRe
 	}
 	if strings.TrimSpace(req.Username) == "" {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "username is required"})
-		return adminUserRequest{}, false
-	}
-	if r.Method == http.MethodPost && req.Password == "" {
-		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "password is required"})
 		return adminUserRequest{}, false
 	}
 	if strings.TrimSpace(req.Role) != "" && !auth.Role(strings.TrimSpace(req.Role)).Valid() {

@@ -12,6 +12,43 @@ import { DraftState, Findings, ReloadKind } from './panelParts'
 import { ClientPager } from '../lists/ClientPager'
 import { useClientPage } from '../lists/useClientPage'
 
+// applyNotice says what really happened to the change: the server answers 200
+// to an apply it rolled back too, and only the status tells them apart.
+function applyNotice(status: string) {
+  switch (status) {
+    case 'active_verified':
+      return {
+        role: 'status' as const,
+        message: 'Plugins applied. The broker was restarted, so the plugins are active.',
+      }
+    case 'pending_activation':
+      return {
+        role: 'status' as const,
+        message: 'The plugin is written to the configuration, but the broker was only reloaded. Restart it to activate the plugin: Mosquitto loads a plugin at start-up.',
+      }
+    case 'rolled_back':
+      return {
+        role: 'alert' as const,
+        message: 'The plugin change did not activate; the previous configuration was restored.',
+      }
+    case 'rollback_failed':
+      return {
+        role: 'alert' as const,
+        message: 'Plugin activation and rollback failed; manual recovery is required.',
+      }
+    case 'failed':
+      return {
+        role: 'alert' as const,
+        message: 'Plugin apply failed; check the broker before continuing.',
+      }
+    default:
+      return {
+        role: 'status' as const,
+        message: 'Apply completed, but broker activation status is unknown.',
+      }
+  }
+}
+
 // defaultOptions returns the options a plugin starts with when the
 // operator enables it: the defaults of the catalog.
 function defaultOptions(spec: PluginSpec): Record<string, string> {
@@ -34,6 +71,7 @@ export default function PluginsPanel({
   const mfa = useRecentMFA(token, onLogout)
   const { plugins, preview, previewError, applyError, issues, isLoading, isPreviewing, isApplying, applied, appliedStatus, requestPreview, apply } =
     usePlugins({ token, onLogout, onMFARejected: mfa.clear })
+  const appliedNotice = applyNotice(appliedStatus)
   const [draft, setDraft] = useState<Plugin[] | undefined>()
   const [previewedPlugins, setPreviewedPlugins] = useState<Plugin[] | null>(null)
   const [confirmRestart, setConfirmRestart] = useState(false)
@@ -160,15 +198,8 @@ export default function PluginsPanel({
           </div>
         ) : null}
         {applied ? (
-          <div className={`mt-5 px-4 py-3 text-sm ${lampPanel[deploymentLamp(appliedStatus)]}`} role="status">
-            {appliedStatus === 'pending_activation' ? (
-              <p>
-                The plugin is written to the configuration, but the broker was only reloaded. Restart it to activate the
-                plugin: Mosquitto loads a plugin at start-up.
-              </p>
-            ) : (
-              <p>Plugins applied. The broker was restarted, so the plugins are active.</p>
-            )}
+          <div className={`mt-5 px-4 py-3 text-sm ${lampPanel[deploymentLamp(appliedStatus)]}`} role={appliedNotice.role}>
+            {appliedNotice.message}
           </div>
         ) : null}
         {plugins.warnings?.length ? (

@@ -35,7 +35,7 @@ export default function ListenersPanel({
   composeHostPorts?: number[]
 }) {
   const mfa = useRecentMFA(token, onLogout)
-  const { listeners, composeHostPorts: fetchedComposeHostPorts, preview, previewedSpecs, previewError, applyError, isLoading, isApplying, requestPreview, apply, issues: backendIssues, applyResult } = useListeners({ token, onLogout, onMFARejected: mfa.clear })
+  const { listeners, composeHostPorts: fetchedComposeHostPorts, applyUnavailableReason, preview, previewedSpecs, previewError, applyError, isLoading, isApplying, requestPreview, apply, issues: backendIssues, applyResult } = useListeners({ token, onLogout, onMFARejected: mfa.clear })
   const { profiles: certificateProfiles, isDisabled: certificatesDisabled } = useCertificateProfiles({ token, onLogout })
   const composeHostPorts = composeHostPortsOverride ?? fetchedComposeHostPorts
   const [draft, setDraft] = useState<ListenerSpec[]>()
@@ -43,7 +43,7 @@ export default function ListenersPanel({
   const dirty = draft !== undefined
   const pager = useClientPage(specs, { match: (listener, query) => `${listener.Port} ${listener.Bind} ${listener.Protocols.join(' ')}`.toLowerCase().includes(query) })
   const [confirmRestart, setConfirmRestart] = useState(false)
-  const canApply = role === 'admin'
+  const canApply = role === 'admin' && !applyUnavailableReason
   const validation = useMemo(() => validateListeners(specs), [specs])
   const composeConflicts = useMemo(() => composePortConflicts(specs, composeHostPorts), [specs, composeHostPorts])
   const blockingIssues = [...validation.issues, ...backendIssues]
@@ -139,6 +139,11 @@ export default function ListenersPanel({
       >
         <DraftState dirty={dirty} />
 
+        {applyUnavailableReason ? (
+          <div className={`mt-5 ${notice.caution}`} role="status">
+            Listener changes cannot be applied on this MCM instance, and the list below may not match the broker. {applyUnavailableReason}.
+          </div>
+        ) : null}
         {previewError ? <div className={`mt-5 ${notice.failed}`}>{previewError}</div> : null}
         {applyError ? <div className={`mt-5 ${notice.failed}`}>{applyError}</div> : null}
         {applyResult?.applied ? <div className={`mt-5 px-4 py-3 text-sm ${lampPanel[deploymentLamp('applied')]}`}>Listener configuration applied.</div> : null}

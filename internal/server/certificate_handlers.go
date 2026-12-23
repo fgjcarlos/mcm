@@ -138,6 +138,8 @@ func (a *certificateAPI) handleApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid certificate profile name"})
 	case errors.Is(err, certificate.ErrRevisionActive):
 		writeJSON(w, http.StatusConflict, errorResponse{Error: "the certificate revision is already active"})
+	case errors.Is(err, certificate.ErrRestartUnavailable):
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: err.Error()})
 	case err != nil:
 		// The activation failed and the previous material was restored.
 		writeJSON(w, http.StatusBadGateway, map[string]any{

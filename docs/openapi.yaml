@@ -478,7 +478,11 @@ paths:
     post:
       tags: [Admin Users]
       summary: Create admin user
-      description: Requires admin.
+      description: |
+        Requires admin and recent MFA. Without a `password` the server
+        generates one and returns it in the response, exactly once.
+      parameters:
+        - { $ref: "#/components/parameters/RecentMFA" }
       requestBody:
         required: true
         content:
@@ -486,10 +490,13 @@ paths:
             schema: { $ref: "#/components/schemas/AdminUserRequest" }
       responses:
         "201":
-          description: User created.
+          description: User created. Carries `password` only when the server generated it.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/AdminUser" }
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/AdminUser"
+                  - $ref: "#/components/schemas/AdminUserWithPassword"
         "400":
           description: Invalid request body (missing fields, invalid role, etc).
           content:
@@ -516,7 +523,9 @@ paths:
     put:
       tags: [Admin Users]
       summary: Update admin user
-      description: Requires admin. Password is optional on update (omit to keep current).
+      description: Requires admin and recent MFA. Password is optional on update (omit to keep current).
+      parameters:
+        - { $ref: "#/components/parameters/RecentMFA" }
       requestBody:
         required: true
         content:
@@ -539,9 +548,37 @@ paths:
     delete:
       tags: [Admin Users]
       summary: Delete admin user
-      description: Requires admin. The request body is ignored — only the path ID is read.
+      description: Requires admin and recent MFA. The request body is ignored — only the path ID is read.
+      parameters:
+        - { $ref: "#/components/parameters/RecentMFA" }
       responses:
         "204": { description: User deleted. }
+        "400":
+          description: Invalid path ID (not a positive integer).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/admin-users/{id}/reset-password:
+    parameters:
+      - $ref: "#/components/parameters/AdminUserID"
+    post:
+      tags: [Admin Users]
+      summary: Reset admin user password
+      description: |
+        Requires admin and recent MFA. Generates a fresh random password,
+        stores its hash and returns the cleartext — surface it exactly once.
+        The MFA enrollment and the open sessions of the user are kept.
+      parameters:
+        - { $ref: "#/components/parameters/RecentMFA" }
+      responses:
+        "200":
+          description: New credentials.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminUserWithPassword" }
         "400":
           description: Invalid path ID (not a positive integer).
           content:
@@ -1165,6 +1202,9 @@ paths:
                     type: array
                     description: Optional non-blocking Compose host-port hints; omitted if Compose port discovery fails.
                     items: { type: integer }
+                  apply_unavailable_reason:
+                    type: string
+                    description: Present when MCM cannot write the broker configuration or restart the broker. Every apply is then refused with 503.
                 required: [specs]
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -1206,8 +1246,10 @@ paths:
       tags: [Listeners]
       summary: Apply the previewed listener change
       description: |
-        Requires admin. Triggers the broker restart implied by the previewed
-        listener set; persists the new specs on success. Returns 409 on
+        Requires admin. Writes the previewed listener set to the broker
+        configuration, restarts the broker and persists the new specs on
+        success. Returns 503, changing nothing, when this deployment gives MCM
+        no way to write the configuration or restart the broker, and 409 on
         immutable-revision errors, on `confirm` rejection when a restart is
         required, or while another apply is in flight.
       parameters:
@@ -1237,6 +1279,11 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "502":
           description: Broker restart failed; state preserved.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: MCM cannot write the broker configuration or restart the broker. Nothing was changed; the error names the missing setting.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1373,6 +1420,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/CertificateApplyFailure" }
+        "503":
+          description: MCM cannot restart the broker. Nothing was changed; the error names the missing setting.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /api/v1/settings:
     get:
       tags: [Settings]
@@ -2348,6 +2400,13 @@ components:
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
       required: [id, username, disabled, role, created_at, updated_at]
+    AdminUserWithPassword:
+      allOf:
+        - $ref: "#/components/schemas/AdminUser"
+        - type: object
+          properties:
+            password: { type: string, description: Generated password. It cannot be read again. }
+          required: [password]
     AdminUserRequest:
       type: object
       properties:
@@ -2355,7 +2414,7 @@ components:
         password:
           type: string
           format: password
-          description: Required for POST; optional on PUT (omit to keep current password).
+          description: Optional. Omit it on POST to have one generated, and on PUT to keep the current password.
         disabled: { type: boolean, default: false }
         role:
           $ref: "#/components/schemas/Role"
