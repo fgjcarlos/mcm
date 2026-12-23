@@ -323,19 +323,14 @@ func (w *FileWriter) renderHead(reader func(string) ([]byte, error)) (string, er
 // Dropping the option lines matters for more than tidiness. A leftover
 // `certfile`/`keyfile` at the top level configures Mosquitto's default
 // listener, which then binds port 1883 a second time and aborts the
-// broker with "Address in use". Every option line that follows a
-// removed listener header is therefore removed with it.
+// broker with "Address in use". Every option of a removed listener is
+// therefore removed with it, indented or not (see listenerScope).
 //
-// Comment lines and blank lines are preserved between preserved
-// directives; they only count as "separator" when computing whether a
-// `protocol` continuation belongs to a preceding listener.
+// Comment lines and blank lines are preserved.
 func filterListenerItems(items []conf.Item) []conf.Item {
 	out := make([]conf.Item, 0, len(items))
 	skipBlock := false
-	// skipOptions is set once a line-based `listener` header is
-	// dropped; it stays set while the following indented directives
-	// (that listener's options) are skipped.
-	skipOptions := false
+	var scope listenerScope
 	for i := range items {
 		it := items[i]
 		switch it.Kind {
@@ -356,18 +351,11 @@ func filterListenerItems(items []conf.Item) []conf.Item {
 			if skipBlock {
 				continue
 			}
-			if skipOptions {
-				if it.Indent > 0 {
-					// Indented option of the removed listener.
-					continue
-				}
-				skipOptions = false
-			}
 			if it.Key == "listener" {
-				skipOptions = true
+				scope.open()
 				continue
 			}
-			if it.Key == "protocol" && precedesListener(items, i) {
+			if scope.owns(it) {
 				continue
 			}
 			out = append(out, it)
@@ -376,20 +364,6 @@ func filterListenerItems(items []conf.Item) []conf.Item {
 		}
 	}
 	return out
-}
-
-// precedesListener reports whether the closest preceding non-blank,
-// non-comment directive in items[0:i] is a `listener` directive. Used
-// to decide whether a `protocol` line is the continuation of a legacy
-// `listener …` block (and must therefore be dropped along with it).
-func precedesListener(items []conf.Item, idx int) bool {
-	for j := idx - 1; j >= 0; j-- {
-		switch items[j].Kind {
-		case conf.ItemBlockOpen, conf.ItemBlockClose, conf.ItemDirective:
-			return items[j].Key == "listener"
-		}
-	}
-	return false
 }
 
 // composeBody joins the preserved head with the rendered listener

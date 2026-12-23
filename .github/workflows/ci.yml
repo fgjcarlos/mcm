@@ -140,7 +140,12 @@ jobs:
       - name: docker save (for e2e job)
         run: |
           mkdir -p /tmp/mcm-dev
-          docker save mcm:dev -o /tmp/mcm-dev/mcm-dev.tar
+          # The production image shares every layer with the dev one.
+          docker buildx build --load --target prod \
+            --build-arg "VERSION=${{ github.ref_name }}" \
+            --build-arg "COMMIT=${{ github.sha }}" \
+            -t mcm:prod .
+          docker save mcm:dev mcm:prod -o /tmp/mcm-dev/mcm-dev.tar
 
       - name: upload e2e image artifact
         uses: actions/upload-artifact@v4
@@ -241,6 +246,12 @@ jobs:
 
       - name: local secrets stay ignored
         run: bash scripts/tests/test-local-secrets-ignored.sh
+
+      - name: production broker supervisor
+        run: bash scripts/tests/test-broker-supervisor.sh
+
+      - name: release version rules
+        run: bash scripts/tests/test-release-version.sh
 
       # --- Astro site ---
       - name: npm ci (site)
@@ -402,14 +413,9 @@ jobs:
         run: bash scripts/e2e-verify.sh
 
       - name: scripts/e2e-prod.sh
-        # Issue #294 acceptance criteria: prove the production-aligned
-        # deploy flow works end-to-end without mounting the Docker
-        # socket into MCM. The script uses a separate Compose file
-        # (docker-compose.prod.yml) that wires the FileApplier with a
-        # ReloadCommand helper script — the production analogue of
-        # `systemctl reload mosquitto.service`. After apply, a
-        # subscriber round-trip on the granted topic proves the
-        # ReloadCommand path triggered the broker reload.
+        # docker-compose.prod.yml with the production image: the stack
+        # docs/production.md tells operators to run, without the Docker
+        # socket and without root (issue #294).
         run: bash scripts/e2e-prod.sh
 
       - name: scripts/e2e-recovery.sh

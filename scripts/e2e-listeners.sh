@@ -151,7 +151,9 @@ fi
 printf '%s\n' 'recent MFA proof acquired'
 printf '%s\n' "Listener Compose context: path=${MCM_MOSQUITTO_COMPOSE_PATH:-not set}, service=${MCM_MOSQUITTO_SERVICE}"
 
-LISTENERS="$(curl -fsS -H "Authorization: Bearer ${MCM_AUTH_TOKEN}" "${MCM_BASE_URL}/api/v1/listeners" | jq -c '.specs // []')" \
+# The stack already declares 9001, the port this test adds and removes, so the
+# starting set leaves it out.
+LISTENERS="$(curl -fsS -H "Authorization: Bearer ${MCM_AUTH_TOKEN}" "${MCM_BASE_URL}/api/v1/listeners" | jq -c '.specs // [] | map(select((.Port // .port) != 9001))')" \
     || fail 'could not fetch existing listener specs'
 pass 2 'list listeners'
 

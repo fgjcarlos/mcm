@@ -55,7 +55,7 @@ func (r *recordingRunner) Run(_ context.Context, name string, args ...string) ([
 	cmd := append([]string{name}, args...)
 	r.commands = append(r.commands, cmd)
 	if r.err != nil {
-		return nil, r.err
+		return []byte("the broker did not start\n"), r.err
 	}
 	return []byte("ok"), nil
 }
@@ -111,6 +111,9 @@ func TestRestartApplier(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "restart command") {
 			t.Errorf("error = %v, want it to mention the restart command", err)
+		}
+		if !strings.Contains(err.Error(), "the broker did not start") {
+			t.Errorf("error = %v, want it to carry the output of the command", err)
 		}
 	})
 

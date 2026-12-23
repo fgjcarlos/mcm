@@ -500,8 +500,8 @@ func (f FileApplier) reloadViaCommand() error {
 	}
 	name := f.ReloadCommand[0]
 	args := f.ReloadCommand[1:]
-	if _, err := runner.Run(context.Background(), name, args...); err != nil {
-		return fmt.Errorf("reload command %q: %w", name, err)
+	if output, err := runner.Run(context.Background(), name, args...); err != nil {
+		return CommandError("reload", name, output, err)
 	}
 	return nil
 }

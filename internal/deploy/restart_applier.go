@@ -2,7 +2,6 @@ package deploy
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/fgjcarlos/mcm/internal/mosquitto"
 )
@@ -75,8 +74,8 @@ func (a RestartApplier) RestartBroker(ctx context.Context) error {
 	}
 	name := a.RestartCommand[0]
 	args := a.RestartCommand[1:]
-	if _, err := runner.Run(ctx, name, args...); err != nil {
-		return fmt.Errorf("restart command %q: %w", name, err)
+	if output, err := runner.Run(ctx, name, args...); err != nil {
+		return mosquitto.CommandError("restart", name, output, err)
 	}
 	return nil
 }

@@ -1,6 +1,6 @@
 # Production deployment guide
 
-This guide covers running MCM in production behind a reverse proxy with TLS termination, supplying secrets safely, performing upgrades and backups, scraping Prometheus metrics, and applying a baseline hardening checklist. It assumes the **Docker** path (`task` + `docker compose`).
+This guide covers running MCM in production behind a reverse proxy with TLS termination, supplying secrets safely, performing upgrades and backups, scraping Prometheus metrics, and applying a baseline hardening checklist. It assumes the **Docker** path: [`docker-compose.prod.yml`](../docker-compose.prod.yml) runs MCM and Mosquitto on one host.
 
 > MCM is pre-1.0 software. Treat the security model as evolving: pin an
 > image tag, watch releases, and keep an upgrade window ready. The project
@@ -15,7 +15,7 @@ Every `MCM_*` environment variable mentioned below is enforced by the strict tab
 MCM is alpha. The graphical configuration and recovery workflow is implemented and verified against a real Mosquitto; see [product scope](product-scope.md), the [support matrix](support-matrix.md) and [epic #308](https://github.com/fgjcarlos/mcm/issues/308).
 
 - The broker configuration is written through a reviewed revision, so an apply is bound to the exact preview that was approved. A change that the broker only reads at start-up (a listener, a bridge, a plugin) is reported as `pending_activation` until the restart is confirmed, not as active.
-- The activation path is operator-provided. MCM writes the files and then runs the reload or restart command you configure; it does not bundle a broker-side trigger. Without `MCM_MOSQUITTO_DEPLOY_RELOAD_COMMAND` and `MCM_MOSQUITTO_DEPLOY_RESTART_COMMAND`, a change that needs a restart stays `pending_activation` instead of being reported active. See [section 3](#3-secrets-management).
+- `docker-compose.prod.yml` reloads and restarts its own broker. For a broker you run yourself the activation path is yours to provide: MCM writes the files and then runs the reload or restart command you configure. Without `MCM_MOSQUITTO_DEPLOY_RELOAD_COMMAND` and `MCM_MOSQUITTO_DEPLOY_RESTART_COMMAND`, a change that needs a restart stays `pending_activation` instead of being reported active. See [section 3](#3-secrets-management).
 - File mode requires compatible filesystem ownership. The atomic replacement needs MCM to own the target directory, and the broker must be able to read the result.
 - Five directives per supported version are validated and preserved but have no dedicated graphical control, so the operator edits them in the advanced root editor. The [support matrix](support-matrix.md) lists them per version.
 - The included files of an `include_dir` tree are resolved and inspected on import, but they are not editable through the UI.
@@ -35,6 +35,65 @@ The recommended production shape is:
 └──────────┘            └────────────────┘             └──────────────┘
 ```
 
+### Install the production stack
+
+`docker-compose.prod.yml` is that shape without the proxy. MCM runs as its own
+user with a read-only filesystem, without the Docker socket, and reloads and
+restarts the broker through a shared volume that accepts those two requests
+and nothing else.
+
+```bash
+git clone https://github.com/fgjcarlos/mcm.git && cd mcm
+
+# There is no published image yet: build it from the commit you checked out.
+docker build --target prod -t "mcm:$(git rev-parse --short HEAD)" .
+
+(umask 077; cat > .env <<EOF
+COMPOSE_FILE=docker-compose.prod.yml
+MCM_IMAGE=mcm:$(git rev-parse --short HEAD)
+MCM_AUTH_JWT_SECRET=$(openssl rand -hex 32)
+MCM_MOSQUITTO_PASSWORD=$(openssl rand -hex 32)
+MCM_SETUP_TOKEN=$(openssl rand -hex 32)
+EOF
+)
+docker compose up -d
+```
+
+1. Put the [reverse proxy](#2-reverse-proxy-examples) in front of
+   `127.0.0.1:8080`, open MCM and create the first administrator with the
+   `MCM_SETUP_TOKEN` of `.env`. Enable MFA under **Panel administration →
+   Account**: applying changes needs it.
+2. No MQTT client can connect yet, because plaintext MQTT is not published.
+   Under **Broker configuration → Certificates**, upload the certificate of the
+   name your clients use and activate it.
+3. Under **MQTT listeners**, keep the listener on port 1883, which is the one
+   MCM uses, and add one on port 8883 bound to that certificate profile.
+4. Create the MQTT users and their ACL rules, and apply them.
+
+| `.env` variable | Default | Meaning |
+|---|---|---|
+| `MCM_IMAGE` | *(required)* | Image to run. Pin a tag. |
+| `MCM_AUTH_JWT_SECRET` | *(required)* | Signs the sessions. |
+| `MCM_MOSQUITTO_USERNAME` | `mcm` | Broker account MCM connects with. |
+| `MCM_MOSQUITTO_PASSWORD` | *(required)* | Its password. The first start creates the account; see below to change it. |
+| `MCM_PUBLISH_PORT` | `8080` | Loopback port of the MCM panel and API. |
+| `MCM_BROKER_TLS_PORT` | `8883` | Public port of the MQTT TLS listener. |
+| `MCM_SUBNET` | `172.31.213.0/28` | Private network of the stack. Change it if the host already uses it. |
+
+To change the broker password of MCM, set it in the broker first, then put the
+same value in `.env` and recreate the containers. Changing only `.env` leaves
+MCM unable to connect:
+
+```bash
+docker compose exec mosquitto mosquitto_passwd -b /mosquitto/config/passwd mcm "$NEW_PASSWORD"
+# Edit MCM_MOSQUITTO_PASSWORD in .env, then:
+docker compose up -d
+```
+
+To publish another listener, such as WebSockets over TLS, add its port to the
+`mosquitto` service in a `docker-compose.override.yml` and list both files in
+`COMPOSE_FILE`, separated by a colon.
+
 Why a proxy in front of `mcm`:
 
 - **TLS termination** with HSTS, modern ciphers, and ACME automation that the
@@ -44,15 +103,14 @@ Why a proxy in front of `mcm`:
 - **`trusted_proxies` integration** so the rate-limit lockout and audit logs
   see the real client IP, not the proxy's.
 
-For a container, keep MCM listening on `0.0.0.0:8080` inside its network namespace and restrict the published host address as shown below. A bare-metal process can bind to loopback directly. Let the reverse proxy own the public address.
+For a container, keep MCM listening on `0.0.0.0:8080` inside its network namespace and restrict the published host address, as `docker-compose.prod.yml` does. A bare-metal process can bind to loopback directly. Let the reverse proxy own the public address.
 
 ---
 
 ## 2. Reverse proxy examples
 
-All three snippets assume the proxy reaches MCM at the host address `127.0.0.1:8080`. Run the container
-with `-p 127.0.0.1:8080:8080` (or compose `ports: ["127.0.0.1:8080:8080"]`)
-so it is not reachable on the host's external interfaces.
+The Caddy and nginx snippets assume the proxy runs on the host and reaches MCM at `127.0.0.1:8080`, which is
+where `docker-compose.prod.yml` publishes it.
 
 ### Caddy (simplest, ACME built in)
 
@@ -68,13 +126,23 @@ mcm.example.com {
 }
 ```
 
-`trusted_proxies` must list the proxy's source address. Set
-`MCM_HTTP_TRUSTED_PROXIES=127.0.0.1/32` for a same-host proxy, or the
-remote proxy's CIDR for a remote one.
+`MCM_HTTP_TRUSTED_PROXIES` must list the address MCM sees the proxy connect
+from. In a container that is **not** `127.0.0.1`: a proxy on the host reaches
+the published port through the gateway of the container's network. The
+production stack already trusts its own network, which holds nothing else. Set
+`127.0.0.1/32` when MCM runs outside a container, or the CIDR of a remote proxy.
+If it is wrong, every login attempt appears to come from one address.
 
 ### nginx
 
 ```nginx
+# WebSocket upgrade map (broker events stream). It belongs to the http
+# context, so keep it outside the server block.
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
 server {
     listen 443 ssl http2;
     server_name mcm.example.com;
@@ -83,12 +151,6 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/mcm.example.com/privkey.pem;
     ssl_protocols       TLSv1.2 TLSv1.3;
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-
-    # WebSocket upgrade map (broker events stream).
-    map $http_upgrade $connection_upgrade {
-        default upgrade;
-        ''      close;
-    }
 
     location / {
         proxy_pass         http://127.0.0.1:8080;
@@ -126,9 +188,9 @@ list.
 
 ## 3. Secrets management
 
-Configure MCM through `MCM_*` environment variables. The supported pattern
-is to commit a `docker-compose.override.yml` (gitignored) with the real
-secrets, or supply them via your orchestrator's secret store.
+Configure MCM through `MCM_*` environment variables. Keep the real values in
+the gitignored `.env` file of [section 1](#install-the-production-stack), or
+supply them via your orchestrator's secret store.
 
 Set `MCM_AUTH_JWT_SECRET` explicitly in production; if unset, the server
 generates one and persists it to `<MCM_DATABASE_PATH's dir>/.bootstrap.json`
@@ -167,8 +229,9 @@ then the env vars override it field-by-field.
 
 #### Listener
 
-- `MCM_HTTP_BIND_ADDRESS` (default `0.0.0.0`) — bind to loopback
-  (`127.0.0.1`) so the proxy owns the public address.
+- `MCM_HTTP_BIND_ADDRESS` (default `0.0.0.0`) — keep the default in a
+  container and publish the port on the loopback interface; bind to
+  `127.0.0.1` when MCM runs directly on the host.
 - `MCM_HTTP_PORT` (default `8080`) — exposed on the loopback interface.
 - `MCM_HTTP_TRUSTED_PROXIES` — comma-separated IP/CIDR list of proxies
   whose `X-Forwarded-For` / `X-Real-IP` headers MCM honors. Empty
@@ -244,6 +307,9 @@ then the env vars override it field-by-field.
 - `MCM_MOSQUITTO_DEPLOY_HEALTHCHECK_TIMEOUT` (default `5s`) — broker
   healthcheck wait after reload.
 
+The production Compose stack sets all of these. The rest of this section is
+for a broker you run yourself.
+
 ##### Production reload command (issue #294)
 
 Production deployments must NOT mount `/var/run/docker.sock` into the
@@ -252,16 +318,20 @@ the host, and the broker reload is trivial to perform out-of-band.
 The `MCM_MOSQUITTO_DEPLOY_RELOAD_COMMAND` setting lets MCM hand the
 reload off to a sidecar without escalating privileges:
 
-- **systemd**: `"systemctl reload mosquitto.service"` — runs on the
-  broker host (typically via SSH). The MCM container runs with the
-  `CAP_KILL` capability (or as a user with write access to the broker's
-  PID file).
-- **Podman / k8s / ECS sidecar**: a small helper binary that signals
-  the broker process via a unix socket or HTTP endpoint exposed by
-  the broker sidecar. Pass the helper's argv verbatim.
-- **Custom script**: any executable + argv that exits 0 on success.
-  The command is invoked via `exec.Command(name, args...)` — there is
-  no shell, so paths with spaces or shell metacharacters are safe.
+- **systemd**: `"systemctl reload mosquitto.service"`, when MCM runs on the
+  broker host outside a container and its user may manage the unit. The MCM
+  image has no `systemctl`: from a container, use one of the next two.
+- **Broker in another container**: the pair in
+  [`deploy/mosquitto/prod/`](../deploy/mosquitto/prod/). `broker-supervisor.sh`
+  runs the broker and answers reload and restart requests left in a shared
+  volume; `broker-control.sh reload|restart` is the command MCM runs.
+- **Custom script**: any executable + argv that exits 0 on success. MCM runs it
+  without a shell and splits the value on whitespace, so neither the path nor
+  an argument can contain spaces. What it prints is part of the error MCM
+  reports when it fails.
+
+MCM resolves a bare command name through its `PATH` and refuses to start when
+the command does not exist.
 
 The dev Compose stack continues to use the legacy `docker exec kill -HUP 1`
 path (which requires `/var/run/docker.sock` mounted into MCM) — this is
@@ -286,11 +356,9 @@ reload command on purpose:
   `pending_activation` where the surface cannot be verified), instead of
   being reported active after a mere reload.
 
-The example production stack in `docker-compose.prod.yml` does NOT set
-a restart command — restarting a Compose service from inside a sibling
-container would need the Docker socket, which this deployment model
-forbids. Set the restart command when the broker runs under systemd,
-Kubernetes or another supervisor that can bounce it out-of-band.
+The production stack in `docker-compose.prod.yml` sets both commands to
+`broker-control.sh`, so listeners, certificates, bridges and plugins can be
+applied without the Docker socket.
 
 ##### Production path alignment (issue #294)
 
@@ -310,8 +378,8 @@ is not writable, the apply fails. To satisfy this in production:
   supplementary group with write access to the shared config dir.
 - Set the shared config dir's group to that group and apply the
   setgid bit (`chmod g+s`); MCM's atomic-rename preserves the group.
-- Do NOT use `chmod 777` in production — it is a dev shortcut that
-  the bootstrap script applies only for the local dev stack.
+- Do NOT use `chmod 777`: any process that sees the directory could then
+  replace the files the broker reads. MCM warns about it at startup.
 
 
 #### Retention
@@ -340,7 +408,9 @@ is not writable, the apply fails. To satisfy this in production:
 
 ## 4. Operating the stack
 
-The supported daily workflow uses the [`Taskfile.yml`](../Taskfile.yml):
+The daily workflow uses the [`Taskfile.yml`](../Taskfile.yml). Its commands act
+on the production stack because `.env` sets `COMPOSE_FILE` (see
+[section 1](#install-the-production-stack)):
 
 ```bash
 task up                  # start mcm + mosquitto
@@ -369,24 +439,21 @@ image → start cycle.
 
 **Today:** there is no tagged release or published image yet. Build the
 `prod` target from a recorded `main` commit
-(`docker build --target prod -t mcm:<commit> .`), point the `mcm` service's
-`image:` at that tag, and in the upgrade steps below rebuild instead of
+(`docker build --target prod -t mcm:<commit> .`), set `MCM_IMAGE=mcm:<commit>`
+in `.env`, and in the upgrade steps below rebuild instead of
 `docker compose pull`.
 
 **Once releases are published** (not yet), images will live at
 `ghcr.io/fgjcarlos/mcm`. Pin a specific tag in production — the `latest`
 tag moves on every release and is convenient for home labs, not for
-production stability:
+production stability. It never points at a prerelease:
 
 ```bash
-# Replace the mcm service's `build:` and `image:` lines in docker-compose.yml
-# with the versioned image, then pull and recreate. Example for tag v0.1.0:
+# In .env. Release v0.1.0 is image tag 0.1.0, without the v.
+MCM_IMAGE=ghcr.io/fgjcarlos/mcm:0.1.0
+```
 
-#   services:
-#     mcm:
-#       image: ghcr.io/fgjcarlos/mcm:0.1.0  # release.yml strips the leading v from GHCR tag
-#       # ... rest unchanged
-
+```bash
 docker compose pull mcm
 docker compose up -d
 ```
@@ -398,8 +465,10 @@ page or with `docker buildx imagetools inspect --raw`.
 ### Upgrade steps
 
 ```bash
-# First obtain and verify a consistent backup using the process in section 6.
-# Verify the restore path on a disposable deployment before you need it.
+# 1. Obtain and verify a consistent backup using the process in section 6.
+#    Verify the restore path on a disposable deployment before you need it.
+#    The Compose file and the broker scripts belong to the release too:
+#    check out its tag before you continue.
 
 # 2. Pull (or rebuild, before the first release) the new image and
 #    recreate the container.
@@ -415,6 +484,17 @@ existing rows are preserved, and migrations add columns or tables
 additively. **Major versions may require the documented upgrade path in
 the release notes**; check the release notes before upgrading across major
 boundaries.
+
+An earlier `docker-compose.prod.yml` was a test fixture that ran MCM and the
+broker as root with a fixed broker account. To keep the data of a stack created
+with it, set `MCM_MOSQUITTO_USERNAME=admin` and
+`MCM_MOSQUITTO_PASSWORD=mcm-dev-broker-password` in `.env`, and give the
+database to the user MCM runs as now, before the first `up -d`:
+
+```bash
+docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE \
+    --entrypoint chown mcm -R mcm:mcm /var/lib/mcm
+```
 
 Roll back the same way: stop the stack, point at the previous image tag,
 restore the volume snapshot if needed.
@@ -442,8 +522,9 @@ three defects the legacy Taskfile recipes had:
 
 Both scripts operate on the Compose model named by `COMPOSE_FILE`
 (relative paths are taken from the repository root; default
-`docker-compose.yml`). Point it at the stack that is actually deployed,
-for example `COMPOSE_FILE=docker-compose.prod.yml bash scripts/backup.sh …`;
+`docker-compose.yml`). The `.env` of the production stack already sets it;
+otherwise point it at the stack that is actually deployed, for example
+`COMPOSE_FILE=docker-compose.prod.yml bash scripts/backup.sh …`;
 volume resolution and the running-services checks of the restore use
 that model (issue #424). When the model does not declare a volume the
 script needs (`mcm_data`, `mosquitto_config`, or `mosquitto_data` for
@@ -665,7 +746,8 @@ Recommended alerts:
 - [ ] `MCM_AUTH_LOGIN_LOCKOUT_WINDOW`, `MCM_AUTH_LOGIN_LOCKOUT_MAX_ATTEMPTS`,
       and `MCM_AUTH_LOGIN_LOCKOUT_COOLDOWN` are tuned to your threat model
       (defaults `15m` / `6` / `15m`).
-- [ ] `MCM_HTTP_BIND_ADDRESS` is `127.0.0.1` or a private interface; a
+- [ ] MCM is reachable on `127.0.0.1` or a private interface only (the
+      published port of a container, `MCM_HTTP_BIND_ADDRESS` otherwise); a
       reverse proxy owns the public address.
 - [ ] TLS is terminated at the proxy with HSTS, modern ciphers, and ACME
       renewal; built-in TLS is off at the MCM layer unless required
@@ -677,8 +759,9 @@ Recommended alerts:
 - [ ] `MCM_HTTP_TRUSTED_PROXIES` lists the proxy's source address/CIDR so
       the rate-limit lockout and audit logs see the real client IP.
 - [ ] `MCM_DATABASE_BACKEND=sqlite` with one MCM writer; PostgreSQL/HA are not implemented.
-- [ ] `MCM_MOSQUITTO_TLS_ENABLED=true` with the CA / client cert / key
-      paths for broker mTLS on `MCM_MOSQUITTO_PORT=8883`.
+- [ ] MCM reaches the broker over a private container network, as in the
+      production stack, or with `MCM_MOSQUITTO_TLS_ENABLED=true` and the CA /
+      client cert / key paths. MQTT clients connect over TLS only.
 - [ ] `MCM_MOSQUITTO_TLS_INSECURE_SKIP_VERIFY` is `false` (never enable
       in production).
 - [ ] `MCM_MOSQUITTO_DEPLOY_MODE=file` with verified signaling (or empty to disable deployment) and `MCM_MOSQUITTO_DEPLOY_ACL_PATH` /

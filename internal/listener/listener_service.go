@@ -81,10 +81,13 @@ type CertificateResolver interface {
 // them back atomically when the post-write restart fails so the broker
 // can never see a half-applied configuration.
 //
-// nil writers are tolerated for tests and for the dev compose path
-// where MCM_MOSQUITTO_CONFIG_DIR is unset: Apply then skips the file
-// splice and falls back to the previous restart + SQLite behaviour.
+// Read returns the listeners the file declares, plus a description of the
+// ones MCM cannot edit.
+//
+// The writer is nil where MCM_MOSQUITTO_CONFIG_DIR is unset: every apply is
+// then refused.
 type ListenerConfWriter interface {
+	Read() ([]listeners.ListenerSpec, []string, error)
 	Write(specs []listeners.ListenerSpec) error
 	Snapshot() ([]byte, error)
 	Restore(snapshot []byte) error
@@ -226,12 +229,31 @@ func (s *ListenerService) ApplyUnavailableReason() string {
 	}
 }
 
-// List returns listener specifications currently persisted by the repository.
+// List returns the listener specifications MCM manages. Until the first apply
+// those are the ones mosquitto.conf already declares.
 func (s *ListenerService) List(ctx context.Context) ([]storage.ListenerSpecRow, error) {
 	if s.store == nil {
 		return nil, errors.New("listener repository is required")
 	}
-	return s.store.ListListenerSpecs(ctx)
+	rows, _, err := s.currentRows(ctx)
+	return rows, err
+}
+
+// currentRows returns the listeners an apply would replace, plus a description
+// of the ones in mosquitto.conf that MCM cannot edit. An apply rewrites every
+// listener of the file, so a deployment whose listeners MCM never managed has
+// to start from the file: from an empty list, the first apply would silently
+// remove all of them, including the one MCM connects to.
+func (s *ListenerService) currentRows(ctx context.Context) ([]storage.ListenerSpecRow, []string, error) {
+	rows, err := s.store.ListListenerSpecs(ctx)
+	if err != nil || len(rows) > 0 || s.confWriter == nil {
+		return rows, nil, err
+	}
+	specs, notEditable, err := s.confWriter.Read()
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the listeners of mosquitto.conf: %w", err)
+	}
+	return listenerRows(specs), notEditable, nil
 }
 
 // Preview validates, renders, and stores an immutable listener change preview.
@@ -239,7 +261,7 @@ func (s *ListenerService) Preview(ctx context.Context, desired []listeners.Liste
 	if s.store == nil {
 		return ListenerPreviewResult{}, errors.New("listener repository is required")
 	}
-	currentRows, err := s.store.ListListenerSpecs(ctx)
+	currentRows, notEditable, err := s.currentRows(ctx)
 	if err != nil {
 		return ListenerPreviewResult{}, fmt.Errorf("list listener specs: %w", err)
 	}
@@ -263,6 +285,13 @@ func (s *ListenerService) Preview(ctx context.Context, desired []listeners.Liste
 		return ListenerPreviewResult{Issues: issues, Warnings: []listeners.OptionWarning{}}, err
 	}
 	validationIssues, warnings := listeners.Validate(resolved)
+	for _, description := range notEditable {
+		warnings = append(warnings, listeners.OptionWarning{
+			Kind:    "listener_not_editable",
+			Key:     "listener",
+			Message: fmt.Sprintf("mosquitto.conf declares %s, which MCM cannot edit; applying this change removes it", description),
+		})
+	}
 	for _, issue := range currentIssues {
 		warnings = append(warnings, listeners.OptionWarning{
 			Kind:       "tls_binding",

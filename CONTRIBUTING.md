@@ -65,6 +65,19 @@ On Windows, `go test -race` requires GCC. If you are using TDM-GCC, the test may
 - Conversations must be resolved before merge.
 - The maintainer may request changes, re-scope a PR, or close it if it does not fit the roadmap.
 
+## Releasing
+
+1. Run the `release` workflow by hand on the branch you want to rehearse. It
+   builds both platforms and the SBOM, and publishes nothing.
+2. When CI has passed on the commit of `main` to release, tag it:
+   `git tag v0.1.0 && git push origin v0.1.0`. The workflow refuses a tag that
+   is not `vMAJOR.MINOR.PATCH[-PRERELEASE]`, is not on `main` or has no
+   successful CI run. A prerelease (`v0.1.0-rc.1`) does not move `latest`.
+3. The first time only: GitHub creates the `mcm` container package as private.
+   Make it public in the package settings, or nobody else can pull it.
+4. After the first release, replace the "no published image yet" notes in
+   `docs/production.md` and `site/src/pages/index.astro`.
+
 ## Security
 
 Do not report security issues in public issues. See `SECURITY.md`.

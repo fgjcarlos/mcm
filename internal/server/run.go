@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -171,8 +172,7 @@ func checkDeployCapabilities(cfg config.DeployConfig, mosquittoCfg config.Mosqui
 		// (2c) The shared configuration directory must not be
 		// world-writable: every process on the host could then replace
 		// the files the broker reads. It is a warning and not an error
-		// because the development stack bootstraps the shared volume
-		// with 0777 on purpose.
+		// because existing deployments may depend on it.
 		warnIfWorldWritable(filepath.Dir(cfg.ACLPath), "acl_path", logger)
 		warnIfWorldWritable(filepath.Dir(cfg.PasswdPath), "passwd_path", logger)
 
@@ -230,7 +230,16 @@ func requireExecutableCommand(command []string, fieldName string) error {
 	if name == "" {
 		return fmt.Errorf("deploy %s is empty; provide the command name", fieldName)
 	}
-	info, err := os.Stat(name)
+	// The runner resolves a bare name through PATH, so the check does too.
+	path := name
+	if !strings.ContainsRune(name, filepath.Separator) {
+		resolved, err := exec.LookPath(name)
+		if err != nil {
+			return fmt.Errorf("deploy %s %q is not in the PATH of the MCM process: %w", fieldName, name, err)
+		}
+		path = resolved
+	}
+	info, err := os.Stat(path)
 	if err != nil {
 		return fmt.Errorf("deploy %s %q is not accessible: %w", fieldName, name, err)
 	}
@@ -245,8 +254,8 @@ func requireExecutableCommand(command []string, fieldName string) error {
 
 // warnIfWorldWritable logs a warning when the directory MCM writes the
 // broker's files into is world-writable. Every process on the host could
-// then replace the files the broker reads. It is a warning because the
-// development stack bootstraps the shared volume with 0777 on purpose.
+// then replace the files the broker reads. It is a warning because existing
+// deployments may depend on it.
 func warnIfWorldWritable(dir, fieldName string, logger *slog.Logger) {
 	if strings.TrimSpace(dir) == "" {
 		return

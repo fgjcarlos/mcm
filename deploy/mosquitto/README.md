@@ -5,8 +5,9 @@ This directory contains the local Eclipse Mosquitto configuration used by the MC
 ## Files
 
 - `config/mosquitto.conf`: dev-stack Mosquitto configuration with auth + ACL enabled. The dev stack shares this dir with MCM via a named volume; see [Integration with MCM](#integration-with-mcm) below for the deploy flow.
-- `config/mosquitto.prod.conf`: operator-adapted starting template. Disables anonymous access, uses `passwords`, binds plain MQTT to `0.0.0.0`, and defines a TLS listener on `8883`. It references `acl_file /mosquitto/config/acl`; mTLS is commented out by default. Review the comments inside the file and this README's TLS checklist before use.
-- `config/mosquitto-bootstrap.sh`: dev-only init script that seeds the shared config volume on first boot (see [Integration with MCM](#integration-with-mcm)).
+- `config/mosquitto.prod.conf`: seeds the broker of `docker-compose.prod.yml`: no anonymous access and a plaintext listener that only MCM reaches. TLS listeners are added from MCM.
+- `config/mosquitto-bootstrap.sh`: init script of both stacks. It seeds the shared config volume on first boot and runs the broker as the MCM user (see [Integration with MCM](#integration-with-mcm)).
+- `prod/broker-supervisor.sh` and `prod/broker-control.sh`: how MCM reloads and restarts the production broker without the Docker socket.
 
 ## Exposed ports
 
@@ -62,15 +63,14 @@ This flow is limited to password/ACL files, and a successful CONNECT does not ve
 
 Listener changes still require the full Compose container restart managed by MCM. Do not replace it with SIGHUP: Mosquitto 2.0 does not reload listener definitions on SIGHUP. The initialization template is therefore only the seed for a new config volume (or a missing config file), while the shared volume is the runtime source of truth.
 
-The production template is not a drop-in version of this managed flow. Align its password/ACL paths, ownership and reload mechanism with MCM first; see [production limitations](../../docs/production.md#current-limitations). Do not switch an existing broker to MCM-generated files before reviewing how its existing users and rules will be imported.
+`docker-compose.prod.yml` uses the same flow with a different reload mechanism. For a broker you already run, align its password/ACL paths, ownership and reload mechanism with MCM first; see [production limitations](../../docs/production.md#current-limitations). Do not switch an existing broker to MCM-generated files before reviewing how its existing users and rules will be imported.
 
 ### Dev-only knobs (don't carry to production)
 
 | Knob | Dev value | Why it's dev-only |
 |---|---|---|
 | `MCM_MOSQUITTO_PASSWORD` | Hardcoded `mcm-dev-broker-password` in `docker-compose.yml` and `mosquitto-bootstrap.sh` | Production reads the broker password from a secret manager; never embed it in source. |
-| Broker runs as the `mcm` UID (`MCM_SERVICE_UID`/`MCM_SERVICE_GID`, default `100`/`101`) | Set by `mosquitto-bootstrap.sh` | MCM writes `passwd`/`acl` as `0600` files owned by its own user, and Mosquitto warns (future versions refuse to load) a password or ACL file whose owner or group is not the broker's user, or that is world readable. The bootstrap starts as root, hands `passwd`, `acl`, the data directory and the log to that user, and runs the broker as it, so the broker owns every file MCM writes. The `user root` in `mosquitto.conf` is ignored by a non-root broker. Production should run the broker and MCM as the same user. |
-| `chmod 777` on the shared config dir | Set by `mosquitto-bootstrap.sh` | Same UID-mismatch workaround. Production matches UIDs, no chmod needed. |
+| Broker runs as the `mcm` UID (`MCM_SERVICE_UID`/`MCM_SERVICE_GID`, default `100`/`101`) | Set by `mosquitto-bootstrap.sh` | Not dev-only. MCM writes `passwd`/`acl` as `0600` files owned by its own user, and Mosquitto warns (future versions refuse to load) a password or ACL file whose owner or group is not the broker's user, or that is world readable. The bootstrap starts as root, hands the config and data directories and the log to that user, and runs the broker as it, so the broker owns every file MCM writes. `docker-compose.prod.yml` does the same. |
 | Mount of `/var/run/docker.sock` into mcm | Set | Lets MCM run `docker exec … kill -HUP 1` against the host daemon. **Do NOT do this in production.** File mode needs compatible ownership and a configured PID/signal path. Any broker-side reload trigger is operator-provided through `MCM_MOSQUITTO_DEPLOY_RELOAD_COMMAND` / `MCM_MOSQUITTO_DEPLOY_RESTART_COMMAND`; `docker-compose.prod.yml` shows one way to do it without the socket. |
 | `docker-cli` installed in the mcm image | Set | Companion to the docker socket mount; the `DockerApplier` shells out to `docker exec`. Production does not need the docker CLI. |
 | Bootstrap `admin` user seeded by the script | `admin` / `mcm-dev-broker-password` | Production creates the broker user with `mosquitto_passwd -c` on the host as the mosquitto user before the first broker boot. |
@@ -89,7 +89,7 @@ MCM never logs administrator credentials. Create the first administrator in the 
 
 ## Production TLS for MCM to Mosquitto
 
-Production deployments should connect MCM to a TLS-enabled Mosquitto listener and should authenticate both the broker and the MCM client where possible. The development listener in this repository is intentionally plain TCP and anonymous; do not expose it outside a trusted local development environment.
+Production deployments should connect MCM to a TLS-enabled Mosquitto listener and should authenticate both the broker and the MCM client where possible. `docker-compose.prod.yml` keeps this connection inside a private container network instead. The development listener in this repository is plain TCP with a published default password; do not expose it outside a trusted local development environment.
 
 ### MCM TLS settings
 
@@ -106,7 +106,7 @@ MCM currently validates that `ca_cert_file`, `client_cert_file`, and `client_key
 ### Production TLS checklist
 
 - Create a dedicated Mosquitto TLS listener, for example on `8883`, with `cafile`, `certfile`, and `keyfile` configured on the broker.
-- Mount a `/mosquitto/certs/` volume (e.g. `./deploy/mosquitto/certs:/mosquitto/certs:ro`) in the Mosquitto container when enabling the TLS listener — the paths referenced in `mosquitto.prod.conf` (`/mosquitto/certs/ca.crt`, `/mosquitto/certs/server.crt`, `/mosquitto/certs/server.key`) require this mount to be present.
+- Mount a `/mosquitto/certs/` volume (e.g. `./deploy/mosquitto/certs:/mosquitto/certs:ro`) in the Mosquitto container when enabling the TLS listener and you manage the certificate files yourself instead of [from MCM](#managing-the-broker-tls-material-from-mcm).
 - Issue a Mosquitto server certificate whose SAN includes the exact DNS name MCM uses in `mosquitto.host` (for example `mosquitto.example.internal` or the Docker service DNS name). Avoid relying on IP addresses unless the certificate contains the IP SAN.
 - Issue a dedicated MCM client certificate and key if Mosquitto uses mutual TLS. Do not reuse broker certificates or human/operator certificates.
 - Keep `mosquitto.tls.insecure_skip_verify: false` in production.
@@ -190,7 +190,7 @@ The material has to be visible to both processes, and each one sees the shared v
 | `MCM_MOSQUITTO_CONFIG_DIR` | Where MCM writes the material. The certificate surface stays disabled while this is unset. |
 | `MCM_MOSQUITTO_BROKER_CONFIG_DIR` | The path the **broker** uses for the same directory. It is the path that ends up in the rendered `mosquitto.conf`, so it must match the broker's mount, not MCM's. Defaults to `/mosquitto/config`. |
 
-Both settings must point at the same volume. In the dev stack the `mosquitto_config` volume is mounted twice — `/mosquitto/config` in the broker and `/var/lib/mosquitto-config` in MCM — so enabling the certificate surface there means setting `MCM_MOSQUITTO_CONFIG_DIR=/var/lib/mosquitto-config`; `docker-compose.yml` leaves it empty by default, and the broker-side default `/mosquitto/config` already matches.
+Both settings must point at the same volume. In the dev stack the `mosquitto_config` volume is mounted twice — `/mosquitto/config` in the broker and `/var/lib/mosquitto-config` in MCM — so enabling the certificate surface there means setting `MCM_MOSQUITTO_CONFIG_DIR=/var/lib/mosquitto-config`; `docker-compose.yml` leaves it empty by default (`docker-compose.prod.yml` sets it), and the broker-side default `/mosquitto/config` already matches.
 
 ```text
 # MCM view: $MCM_MOSQUITTO_CONFIG_DIR
@@ -285,6 +285,6 @@ A mutual TLS listener is always reported as `unverified`: MCM owns no client cer
 
 ## Security note
 
-The development configuration enables authentication (no anonymous access) and uses a shared volume so MCM can manage users and ACLs through the deploy service. The dev-only shortcuts above (hardcoded password, broker running as the MCM service user, docker socket mount, world-writable shared dir) exist purely so a clean clone of the repo works without operator input.
+The development configuration enables authentication (no anonymous access) and uses a shared volume so MCM can manage users and ACLs through the deploy service. The dev-only shortcuts above (hardcoded password, docker socket mount, published plaintext listeners) exist purely so a clean clone of the repo works without operator input.
 
 Do not use this configuration in production. Production deployments must use authentication, ACLs, TLS where appropriate, and explicit listener hardening — see the [Production TLS checklist](#production-tls-checklist) below.

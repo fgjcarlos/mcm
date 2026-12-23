@@ -67,10 +67,12 @@ In the UI, open **Panel administration → Account**. With MFA enabled, the *Rec
 
 Applying a listener change writes `mosquitto.conf` and restarts the broker; activating a certificate restarts it too. MCM refuses the apply with 503, and changes nothing, when it cannot do that. The listeners screen then shows which setting is missing:
 
-- `MCM_MOSQUITTO_CONFIG_DIR` gives MCM access to `mosquitto.conf`. Both bundled Compose files leave it unset.
+- `MCM_MOSQUITTO_CONFIG_DIR` gives MCM access to `mosquitto.conf`. `docker-compose.prod.yml` sets it; the quickstart leaves it unset.
 - A deploy mode, plus one restart mechanism: `MCM_MOSQUITTO_COMPOSE_PATH`, `MCM_MOSQUITTO_DEPLOY_CONTAINER_NAME` (`docker` mode) or `MCM_MOSQUITTO_DEPLOY_RESTART_COMMAND` (`file` mode). The Compose path wins when several are set.
 
 The quickstart stack already names its broker container, so setting `MCM_MOSQUITTO_CONFIG_DIR=/var/lib/mosquitto-config` is enough there. An applied listener change means that the broker was restarted with the new file; MCM does not test the new ports. Publish them in the Compose file as well.
+
+Applying replaces every listener of `mosquitto.conf`. Until the first apply the screen shows the ones the file already declares; keep the one MCM connects to. A listener MCM cannot represent, such as a Unix socket, is reported as a warning in the preview, because applying removes it.
 
 ## Configuration copies are not full backups
 
