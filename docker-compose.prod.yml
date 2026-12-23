@@ -49,7 +49,7 @@ services:
       # First-boot broker account, the one MCM connects with. The name of
       # these two variables predates this stack.
       MCM_DEV_BROKER_USER: ${MCM_MOSQUITTO_USERNAME:-mcm}
-      MCM_DEV_BROKER_PASSWORD: ${MCM_MOSQUITTO_PASSWORD:?set it to a random value, see docs/production.md}
+      MCM_DEV_BROKER_PASSWORD: ${MCM_MOSQUITTO_PASSWORD:?required}
       MCM_BROKER_LAUNCHER: /mosquitto-init/broker-supervisor.sh
       MCM_BROKER_CONTROL_DIR: /mosquitto/control
     # The bootstrap starts as root to hand the volumes to the broker user and
@@ -70,7 +70,7 @@ services:
       options: { max-size: 10m, max-file: "5" }
 
   mcm:
-    image: ${MCM_IMAGE:?set it to a pinned MCM image, see docs/production.md}
+    image: ${MCM_IMAGE:?required}
     restart: unless-stopped
     depends_on:
       mosquitto:
@@ -85,7 +85,7 @@ services:
       - mosquitto_logs:/mosquitto/log:ro
       - ./deploy/mosquitto/prod/broker-control.sh:/usr/local/bin/broker-control.sh:ro
     environment:
-      MCM_AUTH_JWT_SECRET: ${MCM_AUTH_JWT_SECRET:?set it to a random value, see docs/production.md}
+      MCM_AUTH_JWT_SECRET: ${MCM_AUTH_JWT_SECRET:?required}
       # First administrator: the setup token to create it in the browser, or
       # both bootstrap variables to create it without one.
       MCM_SETUP_TOKEN: ${MCM_SETUP_TOKEN:-}
@@ -98,7 +98,7 @@ services:
       MCM_MOSQUITTO_HOST: mosquitto
       MCM_MOSQUITTO_PORT: "1883"
       MCM_MOSQUITTO_USERNAME: ${MCM_MOSQUITTO_USERNAME:-mcm}
-      MCM_MOSQUITTO_PASSWORD: ${MCM_MOSQUITTO_PASSWORD:?set it to a random value, see docs/production.md}
+      MCM_MOSQUITTO_PASSWORD: ${MCM_MOSQUITTO_PASSWORD:?required}
       MCM_MOSQUITTO_LOG_PATH: /mosquitto/log/mosquitto.log
       MCM_MOSQUITTO_CONFIG_DIR: /var/lib/mosquitto-config
       MCM_MOSQUITTO_DEPLOY_MODE: file
