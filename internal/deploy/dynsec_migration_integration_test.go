@@ -27,6 +27,7 @@ import (
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 
+	"github.com/fgjcarlos/mcm/internal/brokertest"
 	"github.com/fgjcarlos/mcm/internal/config"
 	"github.com/fgjcarlos/mcm/internal/dynsec"
 	"github.com/fgjcarlos/mcm/internal/mosquitto"
@@ -87,7 +88,7 @@ func (b *broker) restart(t *testing.T) {
 			t.Fatalf("signal the broker: %v", err)
 		}
 	}
-	waitForBroker(t, b.addr)
+	brokertest.WaitReady(t, b.addr)
 }
 
 // freePort returns a port that is free at the moment of the call.
@@ -99,21 +100,6 @@ func freePort(t *testing.T) int {
 	}
 	defer listener.Close() //nolint:errcheck
 	return listener.Addr().(*net.TCPAddr).Port
-}
-
-// waitForBroker waits until the broker accepts connections.
-func waitForBroker(t *testing.T, addr string) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		conn, err := net.DialTimeout("tcp", addr, time.Second)
-		if err == nil {
-			_ = conn.Close()
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Fatalf("the broker at %s did not accept connections", addr)
 }
 
 // startBroker starts a Mosquitto broker with the file backend.
@@ -187,7 +173,7 @@ func startLocalBroker(t *testing.T, dir string, port int, body string, bin strin
 	}
 
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	waitForBroker(t, addr)
+	brokertest.WaitReady(t, addr)
 	return &broker{addr: addr, cmd: cmd, cancel: cancel, dir: dir}
 }
 
@@ -222,7 +208,7 @@ func startDockerBroker(t *testing.T, dir string, port int, body string) *broker 
 	}
 
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	waitForBroker(t, addr)
+	brokertest.WaitReady(t, addr)
 	return &broker{addr: addr, container: name, dir: dir}
 }
 
