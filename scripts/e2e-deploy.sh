@@ -85,7 +85,6 @@ cleanup() {
     (cd "$REPO_ROOT" && $COMPOSE down -v --remove-orphans >/dev/null 2>&1) || true
     exit "$exit_code"
 }
-trap cleanup EXIT
 
 # Make sure jq is available. The CI image does not ship jq by default
 # and `set -u` would catch its absence below.
@@ -111,6 +110,10 @@ if [ -f ".env" ]; then
     echo "Refusing to run: .env exists in repo root. Remove it before running the e2e deploy test." >&2
     exit 1
 fi
+
+# Only from here on: a refusal above must not tear down the stack (and the
+# volumes) of the operator.
+trap cleanup EXIT
 
 e2e_admin_provisioning
 

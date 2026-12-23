@@ -229,6 +229,14 @@ jobs:
       - name: lib-backup.sh unit tests
         run: bash scripts/tests/test-lib-backup.sh
 
+      # The e2e scripts must not tear down the operator's stack when they
+      # refuse to run. Docker is stubbed.
+      - name: e2e .env guard tests
+        run: bash scripts/tests/test-e2e-env-guard.sh
+
+      - name: local secrets stay ignored
+        run: bash scripts/tests/test-local-secrets-ignored.sh
+
       # --- Astro site ---
       - name: npm ci (site)
         run: npm --prefix site ci
