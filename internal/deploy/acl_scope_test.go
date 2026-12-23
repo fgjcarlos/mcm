@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -372,6 +373,67 @@ func TestApplyRestoresTheRemovedListenerFileOnRollback(t *testing.T) {
 
 	if _, statErr := os.Stat(listenerPath); statErr != nil {
 		t.Fatalf("the listener file is gone after the rollback: %v", statErr)
+	}
+}
+
+// reloadOnceRunner accepts the reload of the apply and fails every later one,
+// as a broker that goes down right after it reloaded.
+type reloadOnceRunner struct{ calls atomic.Int32 }
+
+func (r *reloadOnceRunner) Run(context.Context, string, ...string) ([]byte, error) {
+	if r.calls.Add(1) == 1 {
+		return nil, nil
+	}
+	return nil, errors.New("broker is down")
+}
+
+// TestRollbackKeepsThePreviousFilesWhenTheBrokerIsDown pins that a rollback
+// that writes the previous files but cannot reload the broker leaves the
+// previous content on disk, not empty files.
+func TestRollbackKeepsThePreviousFilesWhenTheBrokerIsDown(t *testing.T) {
+	t.Parallel()
+
+	svc, deployStore, cfg := newScopedService(t, []acl.Rule{
+		{Scope: acl.ScopeListener, ListenerID: "tls", Principal: "bob", TopicFilter: "tls/new", Permission: acl.PermissionRead},
+	})
+	listenerPath := mosquitto.ListenerACLPath(cfg.ACLPath, "tls")
+	deployStore.setListener("tls", listenerPath)
+	deployStore.managed[listenerPath] = "tls"
+	previous := map[string]string{
+		cfg.ACLPath:    "# previous\nuser verify-user\ntopic readwrite verify/topic\n",
+		cfg.PasswdPath: "olduser:legacy-hash\n",
+		listenerPath:   "# previous\nuser bob\ntopic read tls/new\n",
+	}
+	for path, content := range previous {
+		writeFile(t, path, content)
+	}
+	svc.applier = mosquitto.FileApplier{
+		ACLPath:       cfg.ACLPath,
+		PasswdPath:    cfg.PasswdPath,
+		ReloadCommand: []string{"reload"},
+		ReloadRunner:  &reloadOnceRunner{},
+	}
+	svc.verifier = diagnostics.VerifierFunc(failVerifier)
+
+	preview, err := svc.Preview(context.Background(), "alice")
+	if err != nil {
+		t.Fatalf("Preview() error = %v", err)
+	}
+	deployment, err := svc.Apply(context.Background(), "alice", preview.RevisionID)
+	if !errors.Is(err, mosquitto.ErrResignalFailed) {
+		t.Fatalf("Apply() error = %v, want ErrResignalFailed", err)
+	}
+	if deployment.Status != "rollback_failed" {
+		t.Errorf("Status = %q, want rollback_failed", deployment.Status)
+	}
+	for path, want := range previous {
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Errorf("%s = %q, want the previous content %q", filepath.Base(path), got, want)
+		}
 	}
 }
 
