@@ -5,7 +5,8 @@
 #   bash scripts/tests/test-backup.sh
 #
 # No real docker is needed: a stub `docker` on PATH accepts every helper
-# container and drops a fake mcm.db into the SQLite snapshot mount. A
+# container, drops a fake mcm.db into the SQLite snapshot mount and streams a
+# fake broker configuration (test-backup-roundtrip.sh uses real volumes). A
 # wrapper `tar` on PATH delegates to the real tar, or, when
 # FAKE_TAR_FAIL=1, writes a partial archive to its destination and fails
 # (packaging interrupted after the destination was opened).
@@ -35,18 +36,25 @@ check() {
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/docker" <<'STUB'
 #!/usr/bin/env bash
-# config --volumes lists FAKE_COMPOSE_VOLUMES (the dev model by default).
+# compose config declares FAKE_COMPOSE_VOLUMES (the dev model by default).
 if [ "$1" = "compose" ] && [ "$2" = "config" ]; then
-    printf '%s\n' ${FAKE_COMPOSE_VOLUMES-mcm_data mosquitto_config mosquitto_data mosquitto_logs}
+    echo "volumes:"
+    for key in ${FAKE_COMPOSE_VOLUMES-mcm_data mosquitto_config mosquitto_data mosquitto_logs}; do
+        printf '  %s:\n    name: stub_%s\n' "$key" "$key"
+    done
 fi
 [ "$1" = "run" ] || exit 0
 for arg in "$@"; do
     case "$arg" in
-        *:/backup) echo "fake sqlite snapshot" > "${arg%:/backup}/mcm.db" ;;
+        *:/backup)
+            echo "fake sqlite snapshot" > "${arg%:/backup}/mcm.db"
+            # Real helper containers print progress on their stdout.
+            echo "sqlite3 .backup completed"
+            exit 0
+            ;;
     esac
 done
-# Real helper containers print progress on their stdout.
-echo "sqlite3 .backup completed"
+exec "$REAL_TAR" cf - -C "$FAKE_BROKER_CONFIG" .
 STUB
 cat > "$WORK/bin/tar" <<'STUB'
 #!/usr/bin/env bash
@@ -58,11 +66,14 @@ fi
 exec "$REAL_TAR" "$@"
 STUB
 chmod +x "$WORK/bin/docker" "$WORK/bin/tar"
+mkdir "$WORK/broker-config"
+echo "listener 1883" > "$WORK/broker-config/mosquitto.conf"
 
 # run_backup <output> [FAKE_TAR_FAIL]; sets RC, output in $WORK/out|err.
 run_backup() {
     set +e
     PATH="$WORK/bin:$PATH" REAL_TAR="$REAL_TAR" FAKE_TAR_FAIL="${2:-}" \
+        FAKE_BROKER_CONFIG="$WORK/broker-config" \
         MCM_BACKUP_GIT_COMMIT=test MCM_BACKUP_MCM_VERSION=test \
         bash "$REPO_ROOT/scripts/backup.sh" "$1" "${@:3}" > "$WORK/out" 2> "$WORK/err"
     RC=$?

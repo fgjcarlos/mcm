@@ -229,6 +229,11 @@ jobs:
       - name: lib-backup.sh unit tests
         run: bash scripts/tests/test-lib-backup.sh
 
+      # What the backup captures must come back, with real Docker volumes:
+      # file ownership, private keys and missing volumes cannot be stubbed.
+      - name: backup and restore round trip
+        run: bash scripts/tests/test-backup-roundtrip.sh
+
       # The e2e scripts must not tear down the operator's stack when they
       # refuse to run. Docker is stubbed.
       - name: e2e .env guard tests

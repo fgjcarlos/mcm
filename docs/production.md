@@ -434,8 +434,11 @@ three defects the legacy Taskfile recipes had:
   original volume paths. The new scripts use relative paths in the
   helper containers so each file lands at the right volume path.
 - The legacy recipes hardcoded `mcm_mcm_data`; the new scripts
-  resolve volumes via `docker compose --project-name volume ls`, so
-  any `COMPOSE_PROJECT_NAME` works.
+  take the volume names from `docker compose config`, so any
+  `COMPOSE_PROJECT_NAME` or explicit volume `name:` works.
+- The legacy backup copied a live SQLite database without a consistent
+  snapshot. The new backup uses `sqlite3 .backup` for a
+  WAL-inclusive snapshot — no server downtime, no torn writes.
 
 Both scripts operate on the Compose model named by `COMPOSE_FILE`
 (relative paths are taken from the repository root; default
@@ -450,9 +453,10 @@ before writing anything. Both bundled Compose files
 (`docker-compose.yml` and `docker-compose.prod.yml`) declare `mcm_data`
 and persist `/var/lib/mcm`, so the scripts run against either; any
 other undeclared volume still makes them refuse.
-- The legacy backup copied a live SQLite database without a consistent
-  snapshot. The new backup uses `sqlite3 .backup` for a
-  WAL-inclusive snapshot — no server downtime, no torn writes.
+
+The backup also exits non-zero, without writing an archive, when a volume
+does not exist, when `mcm.db` is missing, empty or has no schema, and when
+the broker configuration volume holds none of the files below.
 
 ### 6.1 What the backup captures
 
@@ -465,8 +469,17 @@ By default (without `--include-broker-data`):
 - `mosquitto_config` volume:
   - `passwd` — broker password file.
   - `acl` — broker ACL file.
+  - `acl.<listener>` — ACL files of the listeners with their own rules.
   - `mosquitto.conf` — broker configuration.
+  - `dynamic-security.json` — users, groups and roles of the Dynamic
+    Security plugin (when present).
   - `certs/` — broker certificates (when present).
+
+Any other file in the `mosquitto_config` volume, for example the files of an
+`include_dir`, is **not** captured. The backup names each one with
+`backup.sh: WARN not captured: <file>`; back those up separately. Archives
+made before `acl.<listener>` and `dynamic-security.json` were captured do not
+contain them: take a new backup.
 
 `mosquitto_data` and `mosquitto_logs` are skipped. Use
 `--include-broker-data` to also capture the broker's persistent
@@ -534,13 +547,15 @@ empty stack is the intended `--overwrite` case. The script:
 1. Extracts the archive to a private staging directory.
 2. Re-reads `manifest.json` and verifies every file's sha256 — every
    captured file is enumerated, including certificates and broker
-   persistence when `--include-broker-data` was used.
+   persistence when `--include-broker-data` was used. A manifest that
+   lists no files, or an archived file the manifest does not list, is
+   refused.
 3. VERIFIES the staged database before touching any volume: SQLite
    `integrity_check` plus a non-empty schema read-back. A snapshot
    that fails either check is rejected and the existing `mcm.db`, its
    `-wal`/`-shm` sidecars and every other destination file stay
    untouched.
-4. Resolves the volumes via `docker compose --project-name volume ls`
+4. Resolves the volumes via `docker compose config`
    against the `COMPOSE_FILE` model (failing when a needed volume is
    not declared there) and refuses to restore while `mcm` is running. When the archive
    holds broker persistence (`--include-broker-data`) it also refuses
@@ -550,10 +565,13 @@ empty stack is the intended `--overwrite` case. The script:
 5. Writes each file to its original volume path using a helper
    container that sets the correct UID/GID (MCM runs as UID 100 in
    the alpine-based image; the dev broker runs as the same user).
-   `.bootstrap.json`, `passwd`, `acl` and `mosquitto.conf` are
-   optional: one missing from the archive is skipped, but one the
+   `.bootstrap.json`, `passwd`, `acl`, `acl.<listener>`,
+   `mosquitto.conf` and `dynamic-security.json` are optional: one missing from the archive is skipped, but one the
    archive contains that fails to write aborts the restore with a
    non-zero exit naming the file, and `SUCCESS` is never printed.
+   The recovery journal of an apply interrupted before the restore
+   (`.mcm-recovery/`) is removed, because MCM would otherwise put the old
+   files back at its next start.
 6. Writes every restored file with mode `0600`, including the broker
    config, so the broker must run as the same user as MCM (the dev
    stack does). Stale

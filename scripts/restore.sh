@@ -10,9 +10,8 @@
 #   1. archive contained data/... and extracted into /data, producing
 #      /data/data/... (broken path). restore.sh puts each file at its
 #      original volume path.
-#   2. hardcoded mcm_mcm_data; this script resolves the volume via
-#      `docker compose --project-name volume ls` so any project name
-#      works.
+#   2. hardcoded mcm_mcm_data; this script takes the volume name from
+#      `docker compose config` so any project or volume name works.
 #   3. SQLite copied without coordinating a consistent snapshot;
 #      backup.sh now uses `sqlite3 .backup` for consistency.
 #
@@ -160,70 +159,6 @@ verify_staged_db() {
         '
 }
 
-# verify_manifest walks the manifest, checks every file's sha256, and
-# echoes the list of validated labels on stdout.
-verify_manifest() {
-    local staging="$1"
-    local manifest="${staging}/manifest.json"
-    if [ ! -f "$manifest" ]; then
-        echo "restore.sh: manifest.json not found in archive" >&2
-        return 1
-    fi
-
-    # Parse with python3 when available (robust against key order and
-    # whitespace); fall back to a sed-based extraction that matches
-    # write_manifest's one-entry-per-line layout otherwise.
-    local verified=()
-    local failed=()
-    if command -v python3 >/dev/null 2>&1; then
-        # python3 - reads the script from stdin; the manifest path is
-        # passed as the only positional arg. The quoted here-doc keeps
-        # bash from interpolating any shell metacharacters in the
-        # script body.
-        while IFS='|' read -r label sha _size; do
-            [ -z "$label" ] && continue
-            local actual
-            actual="$(sha256_file "$staging/$label" 2>/dev/null || echo MISSING)"
-            if [ "$actual" != "$sha" ]; then
-                failed+=("$label (expected $sha, got $actual)")
-            else
-                verified+=("$label")
-            fi
-        done < <(python3 - "$manifest" <<'PYTHON_EOF'
-import json, sys
-m = json.load(open(sys.argv[1]))
-for k, v in m.get("files", {}).items():
-    print(f"{k}|{v['sha256']}|{v['size']}")
-PYTHON_EOF
-        )
-    else
-        # POSIX fallback: assume manifest ordered as written by
-        # write_manifest; entries are key, sha256, size in that order.
-        while IFS= read -r line; do
-            [ -z "$line" ] && continue
-            label="$(echo "$line" | sed -n 's/.*"\([^"]*\)": { "sha256": "\([^"]*\)".*/\1/p')"
-            sha="$(echo "$line" | sed -n 's/.*"sha256": "\([^"]*\)".*/\1/p')"
-            [ -z "$label" ] || [ -z "$sha" ] && continue
-            local actual
-            actual="$(sha256_file "$staging/$label" 2>/dev/null || echo MISSING)"
-            if [ "$actual" != "$sha" ]; then
-                failed+=("$label (expected $sha, got $actual)")
-            else
-                verified+=("$label")
-            fi
-        done < <(grep -oE '"[^"]+":\s*\{\s*"sha256":\s*"[^"]+"' "$manifest")
-    fi
-
-    if [ "${#failed[@]}" -gt 0 ]; then
-        echo "restore.sh: sha256 verification failed for:" >&2
-        for f in "${failed[@]}"; do
-            echo "  - $f" >&2
-        done
-        return 1
-    fi
-    echo "restore.sh: manifest verified (${#verified[@]} files)"
-}
-
 # write_file_to_volume extracts a single file from the staging into the
 # destination path inside the named volume. Uses a small alpine helper
 # with the staging mounted read-only and the destination volume mounted
@@ -286,6 +221,18 @@ echo "restore.sh: extracted $(du -sh "$STAGING_DIR" | awk '{print $1}')"
 echo "restore.sh: verifying manifest …"
 verify_manifest "$STAGING_DIR"
 
+# One ACL file per listener. The names reach a shell inside the helper
+# container, so only the characters MCM allows in a listener id are accepted.
+LISTENER_ACLS=()
+for staged_acl in "${STAGING_DIR}"/mosquitto/acl.*; do
+    [ -f "$staged_acl" ] || continue
+    if ! [[ "${staged_acl##*/}" =~ ^acl\.[A-Za-z0-9._-]+$ ]]; then
+        echo "restore.sh: unexpected file name in archive: mosquitto/${staged_acl##*/}; refusing to restore" >&2
+        exit 1
+    fi
+    LISTENER_ACLS+=("${staged_acl##*/}")
+done
+
 echo "restore.sh: verifying snapshot database content …"
 if [ ! -f "${STAGING_DIR}/mcm/mcm.db" ]; then
     echo "restore.sh: mcm/mcm.db not found in archive; refusing to restore" >&2
@@ -306,13 +253,13 @@ if ! RUNNING_SERVICES="$(cd "$REPO_ROOT" && docker compose ps --status running -
     echo "restore.sh: cannot determine whether MCM is running; refusing to restore SQLite" >&2
     exit 2
 fi
-if printf '%s\n' "$RUNNING_SERVICES" | grep -qx 'mcm'; then
+if grep -qx 'mcm' <<< "$RUNNING_SERVICES"; then
     echo "restore.sh: MCM is running; stop it with 'docker compose stop mcm' before restoring SQLite" >&2
     exit 2
 fi
 # The same holds for broker persistence: a live Mosquitto keeps using
 # (and rewrites) the files this restore replaces (issue #400).
-if [ -d "${STAGING_DIR}/mosquitto-data" ] && printf '%s\n' "$RUNNING_SERVICES" | grep -qx 'mosquitto'; then
+if [ -d "${STAGING_DIR}/mosquitto-data" ] && grep -qx 'mosquitto' <<< "$RUNNING_SERVICES"; then
     echo "restore.sh: Mosquitto is running; stop it with 'docker compose stop mosquitto' before restoring broker persistence" >&2
     exit 2
 fi
@@ -370,6 +317,9 @@ restore_optional_file "mcm/.bootstrap.json" "$MCM_VOLUME" ".bootstrap.json" \
     "no .bootstrap.json in archive; MCM will regenerate it on first boot"
 
 echo "restore.sh: writing Mosquitto configuration …"
+# The journal of an interrupted apply describes the files being replaced: MCM
+# would put them back over the restored ones at its next start.
+docker run --rm -v "${MOSQ_VOLUME}:/data" "$ALPINE_IMAGE" sh -c 'rm -rf /data/.mcm-recovery'
 # Same rule as the MCM database: dest_path is RELATIVE to the
 # volume's mount target. The volume is mounted at /mosquitto/config in
 # the broker container, so the file paths inside the volume are
@@ -377,6 +327,10 @@ echo "restore.sh: writing Mosquitto configuration …"
 restore_optional_file "mosquitto/passwd"          "$MOSQ_VOLUME" "passwd"
 restore_optional_file "mosquitto/acl"             "$MOSQ_VOLUME" "acl"
 restore_optional_file "mosquitto/mosquitto.conf"  "$MOSQ_VOLUME" "mosquitto.conf"
+restore_optional_file "mosquitto/dynamic-security.json" "$MOSQ_VOLUME" "dynamic-security.json"
+for listener_acl in ${LISTENER_ACLS[@]+"${LISTENER_ACLS[@]}"}; do
+    restore_optional_file "mosquitto/${listener_acl}" "$MOSQ_VOLUME" "$listener_acl"
+done
 
 # Certificates directory (whole tree, if present). Owned by the MCM
 # UID:GID, the user MCM writes certificate material as and the dev
@@ -408,13 +362,14 @@ if [ -d "${STAGING_DIR}/mosquitto-data" ]; then
         -v "${STAGING_DIR}:/staging:ro" \
         -v "${MOSQ_DATA_VOLUME}:/data" \
         "$ALPINE_IMAGE" \
-        sh -c '
+        sh -c "
             set -e
             mkdir -p /data
             find /data -mindepth 1 -delete
             cp -rp /staging/mosquitto-data/. /data/
+            chown -R ${MOSQ_RESTORE_UID:-100}:${MOSQ_RESTORE_GID:-101} /data
             echo wrote broker persistence
-        '
+        "
 fi
 
 echo "restore.sh: SUCCESS"
@@ -422,4 +377,4 @@ echo
 echo "Next steps:"
 echo "  1. docker compose restart mcm"
 echo "  2. Verify the admin login works (the JWT secret was restored)."
-echo "  3. Run a fresh deploy apply so the broker reloads."
+echo "  3. docker compose restart mosquitto, so the broker reads the restored files."

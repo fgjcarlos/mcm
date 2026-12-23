@@ -2211,11 +2211,17 @@ func (s *Service) lookupCleartextPassword(username string) (string, bool) {
 
 // rollbackRequest builds the apply request that restores the broker from
 // the snapshot the deployment record carries.
+//
+// Every snapshot equals its body: the previous configuration is also what
+// the files must hold when the rollback itself cannot finish, for example
+// because the broker is down and does not reload. An empty snapshot would
+// make the applier replace the files with empty ones.
 func (s *Service) rollbackRequest(d *storage.Deployment, aclSnapshot, passwdSnapshot string) mosquitto.ApplyRequest {
 	request := mosquitto.ApplyRequest{
 		ACLBody:        aclSnapshot,
+		ACLSnapshot:    aclSnapshot,
 		PasswdBody:     passwdSnapshot,
-		PasswdSnapshot: "",
+		PasswdSnapshot: passwdSnapshot,
 	}
 	if snapshots, err := decodeListenerACLRendered(d.ListenerACLSnapshot); err == nil {
 		paths := make([]string, 0, len(snapshots))
@@ -2225,7 +2231,7 @@ func (s *Service) rollbackRequest(d *storage.Deployment, aclSnapshot, passwdSnap
 		sort.Strings(paths)
 		for _, path := range paths {
 			request.ListenerACLFiles = append(request.ListenerACLFiles,
-				mosquitto.ACLFile{Path: path, Body: snapshots[path]})
+				mosquitto.ACLFile{Path: path, Body: snapshots[path], Snapshot: snapshots[path]})
 		}
 	}
 	return request

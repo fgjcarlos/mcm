@@ -9,10 +9,8 @@
 # first failure (or at the end with the summary).
 #
 # These tests do NOT require docker — they exercise the pure helpers
-# (project-name resolver, sha256, manifest writer/parser). The
-# docker-dependent resolvers (compose_volume_name) have a docker-aware
-# path AND a fallback that uses the dir basename, which we test by
-# stubbing the docker binary.
+# (sha256, manifest writer/parser) and stub the docker binary for
+# compose_volume_name.
 
 set -euo pipefail
 
@@ -61,42 +59,33 @@ assert_contains() {
 
 # --- tests --------------------------------------------------------------------
 
-test_compose_project_name_defaults_to_dir_basename() {
-    local pwd_basename
-    pwd_basename="$(basename "$REPO_ROOT")"
-    local result
-    result="$(compose_project_name "$REPO_ROOT")"
-    assert_eq "$pwd_basename" "$result" "compose_project_name should default to dir basename ($pwd_basename)"
-}
-
-test_compose_project_name_respects_explicit_env() {
-    local result
-    result="$(COMPOSE_PROJECT_NAME=myproj compose_project_name "$REPO_ROOT")"
-    assert_eq "myproj" "$result" "compose_project_name should honour COMPOSE_PROJECT_NAME"
-}
-
-test_compose_volume_name_default_suffix() {
-    # Stub docker so the test does not need a running daemon.
+test_compose_volume_name_comes_from_the_model() {
+    # Stub docker so the test does not need a running daemon. The model of
+    # `docker compose config` carries the resolved name of every volume.
     local stub_dir
     stub_dir="$(mktemp -d)"
     cat > "${stub_dir}/docker" <<'EOF'
 #!/usr/bin/env bash
-# Stub: the model declares mcm_data; volume ls prints a predictable name.
-if [ "$1" = "compose" ] && [ "$2" = "config" ] && [ "$3" = "--volumes" ]; then
-    echo "mcm_data"
-    exit 0
-fi
-if [ "$1" = "compose" ] && [ "$2" = "--project-name" ] && [ "$4" = "volume" ] && [ "$5" = "ls" ]; then
-    echo "${PROJECT_NAME}_${VOLUME_SUFFIX}"
-    exit 0
-fi
-exit 0
+[ "$*" = "compose config" ] || exit 1
+cat <<'YAML'
+name: myproj
+networks:
+  mcm_data:
+    name: wrong_network
+volumes:
+  other_mcm_data:
+    name: wrong_volume
+  mcm_data:
+    name: custom-name
+  mosquitto_config:
+    name: "123"
+    external: true
+YAML
 EOF
     chmod +x "${stub_dir}/docker"
 
-    local result
-    result="$(PATH="${stub_dir}:$PATH" COMPOSE_PROJECT_NAME="acme" VOLUME_SUFFIX="mcm_data" compose_volume_name "/tmp" "mcm_data")"
-    assert_eq "acme_mcm_data" "$result" "compose_volume_name should suffix with volume key"
+    assert_eq "custom-name" "$(PATH="${stub_dir}:$PATH" compose_volume_name "/tmp" "mcm_data")" "compose_volume_name should use the resolved name"
+    assert_eq "123" "$(PATH="${stub_dir}:$PATH" compose_volume_name "/tmp" "mosquitto_config")" "compose_volume_name should unquote the name"
 
     rm -rf "$stub_dir"
 }
@@ -107,7 +96,7 @@ test_compose_volume_name_rejects_undeclared_volume() {
     stub_dir="$(mktemp -d)"
     cat > "${stub_dir}/docker" <<'EOF'
 #!/usr/bin/env bash
-[ "$1" = "compose" ] && [ "$2" = "config" ] && printf 'mosquitto_config\nmosquitto_data\n'
+[ "$1" = "compose" ] && [ "$2" = "config" ] && printf 'volumes:\n  mosquitto_config:\n    name: x_mosquitto_config\n'
 exit 0
 EOF
     chmod +x "${stub_dir}/docker"
@@ -189,9 +178,7 @@ test_normalize_archive_target_dir() {
 # --- runner ------------------------------------------------------------------
 
 run_tests() {
-    test_compose_project_name_defaults_to_dir_basename
-    test_compose_project_name_respects_explicit_env
-    test_compose_volume_name_default_suffix
+    test_compose_volume_name_comes_from_the_model
     test_compose_volume_name_rejects_undeclared_volume
     test_sha256_file_for_empty_input
     test_sha256_file_for_known_content

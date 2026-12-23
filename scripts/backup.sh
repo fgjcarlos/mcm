@@ -5,7 +5,8 @@
 #   - MCM database + .bootstrap.json (the JWT secret). SQLite WAL
 #     files are snapshotted via `sqlite3 .backup` for consistency —
 #     no server downtime required.
-#   - Mosquitto passwd + acl + mosquitto.conf (operator-edited source).
+#   - Mosquitto passwd, acl, the acl.<listener> files, mosquitto.conf and
+#     dynamic-security.json (the users of the Dynamic Security plugin).
 #   - Mosquitto certificates when present (config/certs/*).
 #
 # Skipped by default (override with --include-broker-data):
@@ -19,10 +20,11 @@
 #     .bootstrap.json
 #   mosquitto/
 #     passwd
-#     acl
+#     acl, acl.<listener>
 #     mosquitto.conf
-#     certs/          (when present)
-#     broker-data/   (when --include-broker-data)
+#     dynamic-security.json  (when present)
+#     certs/                 (when present)
+#   mosquitto-data/          (when --include-broker-data)
 #   manifest.json
 #
 # Required: docker (compose v2), and an internet-pulling alpine:3.21
@@ -142,30 +144,16 @@ create_tmp_staging() {
     trap 'rm -rf "$STAGING_DIR"; [ -z "$TMP_ARCHIVE" ] || rm -f "$TMP_ARCHIVE"' EXIT
 }
 
-# run_alpine_helper mounts the given volume (read-only by default) and
-# runs the supplied command inside a fresh alpine container. The
-# container is removed automatically (`--rm`). stdout is the helper's
-# stdout; non-zero exit propagates.
-run_alpine_helper() {
-    local volume="$1" mount_target="$2"; shift 2
-    docker run --rm \
-        -v "${volume}:${mount_target}:ro" \
-        "$ALPINE_IMAGE" \
-        "$@"
+# require_volume fails when the volume does not exist. `docker run -v` would
+# create it, and the backup would then report success for an empty volume.
+require_volume() {
+    if ! docker volume inspect "$1" >/dev/null 2>&1; then
+        echo "backup.sh: volume $1 does not exist; is COMPOSE_FILE / COMPOSE_PROJECT_NAME the deployed stack?" >&2
+        exit 1
+    fi
 }
 
-# run_alpine_helper_rw is like run_alpine_helper but mounts the volume
-# read-write so the helper can write into it (used to stream the
-# sqlite3 .backup output directly into the staging dir).
-run_alpine_helper_rw() {
-    local volume="$1" mount_target="$2"; shift 2
-    docker run --rm \
-        -v "${volume}:${mount_target}" \
-        "$ALPINE_IMAGE" \
-        "$@"
-}
-
-# backup_sqlite_snapshot uses sqlite3 .backup to produce a consistent
+# backup_mcm_data uses sqlite3 .backup to produce a consistent
 # copy of the live database. The driver in MCM holds a single
 # connection (SetMaxOpenConns(1)) so the .backup grabs a brief
 # exclusive lock and yields as soon as the copy is on disk. No server
@@ -175,15 +163,21 @@ run_alpine_helper_rw() {
 # output is a self-contained consistent snapshot, and a WAL/SHM from a
 # different point in time written next to it can corrupt the restored
 # database (issue #295, criterion "copia consistente").
-backup_sqlite_snapshot() {
-    local src_volume="$1" out_path="$2"
-    local tmpdir
-    tmpdir="$(mktemp -d)"
+#
+# sqlite3 creates a database that is not there, so a missing or empty one
+# has to be refused explicitly.
+backup_mcm_data() {
+    local volume="$1"
     docker run --rm \
-        -v "${src_volume}:/data" \
-        -v "${tmpdir}:/backup" \
+        -v "${volume}:/data" \
+        -v "${STAGING_DIR}/mcm:/backup" \
         "$ALPINE_IMAGE" \
         sh -c "
+            set -e
+            if [ ! -s /data/mcm.db ]; then
+                echo 'backup.sh: no mcm.db in the MCM data volume; refusing to write an empty backup' >&2
+                exit 1
+            fi
             if ! command -v sqlite3 >/dev/null 2>&1; then
                 apk add --no-cache sqlite >/dev/null 2>&1 || {
                     echo 'sqlite3 CLI not found and apk install failed' >&2
@@ -191,80 +185,62 @@ backup_sqlite_snapshot() {
                 }
             fi
             sqlite3 /data/mcm.db \".timeout 5000\" '.backup /backup/mcm.db'
-            if [ -f /data/.bootstrap.json ]; then
-                # Copy and then chmod 0644 so the host user running
-                # backup.sh can sha256 the file for the manifest. The
-                # restore step re-chmods 0600 on the destination
-                # volume; the staged 0644 is only metadata.
-                cp -p /data/.bootstrap.json /backup/.bootstrap.json
-                chmod 0644 /backup/.bootstrap.json
+            if [ \"\$(sqlite3 /backup/mcm.db 'SELECT count(*) FROM sqlite_master;')\" -eq 0 ]; then
+                echo 'backup.sh: mcm.db has an empty schema; refusing to write an empty backup' >&2
+                exit 1
             fi
+            if [ -f /data/.bootstrap.json ]; then
+                cp /data/.bootstrap.json /backup/.bootstrap.json
+            else
+                echo 'no .bootstrap.json in volume (will be regenerated on first boot)'
+            fi
+            # The host user has to read the copies; the staging directory
+            # itself is owner-only.
+            chmod 0644 /backup/mcm.db /backup/.bootstrap.json 2>/dev/null || true
             echo 'sqlite3 .backup completed'
         "
-    cp -p "${tmpdir}/mcm.db" "$out_path"
-    if [ -f "${tmpdir}/.bootstrap.json" ]; then
-        cp -p "${tmpdir}/.bootstrap.json" "${out_path%/*}/.bootstrap.json"
-        chmod 0644 "${out_path%/*}/.bootstrap.json"
-    fi
-    rm -rf "$tmpdir"
 }
 
-# backup_volume_dir walks the given volume at mount_target and copies
-# its content (preserving relative paths) into the staging dir.
-backup_volume_dir() {
-    local volume="$1" mount_target="$2" dest_relpath="$3"
-    docker run --rm \
-        -v "${volume}:${mount_target}:ro" \
-        -v "${STAGING_DIR}:/staging" \
-        "$ALPINE_IMAGE" \
-        sh -c "
-            mkdir -p /staging/${dest_relpath}
-            # tar preserves perms, ownership, mtime. -C strips the mount
-            # prefix so the staging tree mirrors the volume layout.
-            tar cf - -C '${mount_target}' . | tar xf - -C /staging/${dest_relpath}
-        "
-}
+# The volume content is streamed as a tar and extracted by the host user.
+# Copying it through a bind mount would leave files of the service user in the
+# staging directory: private keys the host user can neither read into the
+# archive nor delete afterwards.
 
-# backup_mosquitto_files copies the documented broker side of the
-# captured config (passwd / acl / mosquitto.conf / optional certs/)
-# into the staging dir under mosquitto/. Other operator-added files
-# in the volume are intentionally NOT copied — they are not part of
-# the documented recovery set and including them opens the door to
-# silently backing up stale or unknown state.
+# backup_mosquitto_files copies the documented broker side of the captured
+# config into the staging dir under mosquitto/. Other operator-added files in
+# the volume are intentionally NOT copied — they are not part of the
+# documented recovery set — but they are named, so nobody finds out during a
+# recovery.
 backup_mosquitto_files() {
     local volume="$1"
     docker run --rm \
         -v "${volume}:/data:ro" \
-        -v "${STAGING_DIR}:/staging" \
         "$ALPINE_IMAGE" \
-        sh -c "
-            mkdir -p /staging/mosquitto
-            for f in passwd acl mosquitto.conf; do
-                if [ -f /data/\$f ]; then
-                    cp -p /data/\$f /staging/mosquitto/\$f
-                    # Staging dir is host-mounted; the copy was made as
-                    # root inside the container. Loosen the mode so the
-                    # host user (and restore.sh inside another container)
-                    # can read it.
-                    chmod 0644 /staging/mosquitto/\$f
-                fi
+        sh -c '
+            cd /data
+            find . -type f | sed "s|^\./||" \
+                | grep -vE "^(passwd|acl|acl\.[^/]*|mosquitto\.conf|dynamic-security\.json|certs/.*|\.mcm-.*)$" \
+                | sed "s|^|backup.sh: WARN not captured: |" >&2
+            set --
+            for f in passwd acl acl.* mosquitto.conf dynamic-security.json certs; do
+                if [ -e "$f" ]; then set -- "$@" "$f"; fi
             done
-            if [ -d /data/certs ]; then
-                cp -rp /data/certs /staging/mosquitto/certs
-                # Certificate private keys are secrets. Keep every
-                # certificate-tree file owner-only in the staging tree;
-                # the archive is also mode 0600 and tar preserves these
-                # owner permissions (S32).
-                find /staging/mosquitto/certs -type f -exec chmod 0600 {} +
-                find /staging/mosquitto/certs -type d -exec chmod 0700 {} +
+            if [ "$#" -eq 0 ]; then
+                echo "backup.sh: no broker configuration in the volume; pass --skip-mosquitto for an MCM-only backup" >&2
+                exit 1
             fi
-        "
+            tar cf - "$@"
+        ' | tar xf - -C "${STAGING_DIR}/mosquitto"
 }
 
 # backup_mosquitto_data copies the broker persistence volume wholesale.
 backup_mosquitto_data() {
     local volume="$1"
-    backup_volume_dir "$volume" "/data" "mosquitto-data"
+    mkdir -p "${STAGING_DIR}/mosquitto-data"
+    docker run --rm \
+        -v "${volume}:/data:ro" \
+        "$ALPINE_IMAGE" \
+        tar cf - -C /data . | tar xf - -C "${STAGING_DIR}/mosquitto-data"
 }
 
 # --- main ---------------------------------------------------------------------
@@ -274,34 +250,20 @@ mkdir -p "${STAGING_DIR}/mcm" "${STAGING_DIR}/mosquitto"
 
 echo "backup.sh: resolving volumes (COMPOSE_FILE=${COMPOSE_FILE:-docker-compose.yml}) …"
 MCM_VOLUME="$(mcm_data_volume)"
+require_volume "$MCM_VOLUME"
 MOSQ_VOLUME="$(mosquitto_config_volume)"
+if [ "$SKIP_MOSQUITTO" != true ]; then
+    require_volume "$MOSQ_VOLUME"
+fi
 if [ "$INCLUDE_BROKER_DATA" = true ]; then
     MOSQ_DATA_VOLUME="$(mosquitto_data_volume)"
+    require_volume "$MOSQ_DATA_VOLUME"
 fi
 echo "  MCM data volume      → $MCM_VOLUME"
 echo "  Mosquitto config vol → $MOSQ_VOLUME"
 
 echo "backup.sh: snapshotting SQLite (online, no downtime) …"
-backup_sqlite_snapshot "$MCM_VOLUME" "${STAGING_DIR}/mcm/mcm.db"
-
-echo "backup.sh: collecting MCM bootstrap state …"
-if [ ! -f "${STAGING_DIR}/mcm/.bootstrap.json" ]; then
-    # sqlite3 helper may not have copied it (older volumes without
-    # .bootstrap.json, or the file permission was wrong). Try a plain
-    # copy via a fresh helper.
-    docker run --rm \
-        -v "${MCM_VOLUME}:/data:ro" \
-        -v "${STAGING_DIR}:/staging" \
-        "$ALPINE_IMAGE" \
-        sh -c "
-            if [ -f /data/.bootstrap.json ]; then
-                cp -p /data/.bootstrap.json /staging/mcm/.bootstrap.json
-                echo 'bootstrap copied'
-            else
-                echo 'no .bootstrap.json in volume (will be regenerated on first boot)'
-            fi
-        "
-fi
+backup_mcm_data "$MCM_VOLUME"
 
 if [ "$SKIP_MOSQUITTO" != true ]; then
     echo "backup.sh: collecting Mosquitto configuration …"
@@ -336,6 +298,8 @@ write_manifest "$STAGING_DIR" \
     "include_broker_data=$INCLUDE_BROKER_DATA" \
     "${manifest_file_args[@]}" \
     > /dev/null
+# The same check the restore runs: an archive it would refuse is not a backup.
+verify_manifest "$STAGING_DIR"
 
 echo "backup.sh: packaging …"
 if [ "$BACKUP_FILE" = "-" ]; then

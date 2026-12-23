@@ -3,7 +3,7 @@
 #
 # Conventions:
 #   - Pure bash helpers; does NOT touch docker directly except for the
-#     compose_volume_name resolver which wraps `docker compose … volume ls`.
+#     compose_volume_name resolver which wraps `docker compose config`.
 #   - All functions are idempotent and re-entrant.
 #   - All paths are taken from $REPO_ROOT or set explicitly via env vars
 #     (never hard-coded).
@@ -22,68 +22,33 @@ LIB_BACKUP_LOADED=1
 # inspect failure paths explicitly.
 
 # ---
-# compose_project_name <repo-root>
-#   Resolve the Docker Compose project name for this checkout. Honours
-#   $COMPOSE_PROJECT_NAME when set; otherwise falls back to the basename
-#   of the repo root (which is what `docker compose` itself does).
-compose_project_name() {
-    local repo_root="${1:-$(pwd)}"
-    if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
-        printf '%s\n' "$COMPOSE_PROJECT_NAME"
-    else
-        basename "$repo_root"
-    fi
-}
-
-# ---
 # compose_volume_name <repo-root> <volume-key>
 #
-# Resolves the *named* volume for a given volume key declared in the
-# Compose file (e.g. "mcm_data"). Runs `docker compose --project-name
-# NAME volume ls --format '{{.Name}}'` and filters by the volume key.
-#
-# The Compose `volume ls` output includes both service-scoped bind mounts
-# (which we ignore) and the named volumes from the `volumes:` block. We
-# match volumes that end with `_${key}` to be robust to project names
-# with hyphens (Compose replaces non-alphanumerics with underscores).
+# Prints the real name of the volume a Compose file declares under a key
+# (e.g. "mcm_data"). The name comes from the resolved Compose model, so the
+# project name, an override file and an explicit `name:` are all honoured.
 #
 # Compose loads the file(s) named by $COMPOSE_FILE (relative paths are
 # taken from <repo-root>), else docker-compose.yml. A key the loaded model
 # does not declare fails (return 1) so callers stop before writing into a
 # volume the deployed stack never reads (issue #424).
-#
-# Falls back to `<project>_<key>` when no volume exists yet — matching
-# the standard prefix Compose uses for non-overridden projects.
 compose_volume_name() {
     local repo_root="${1:-$(pwd)}" volume_key="${2:?compose_volume_name requires volume key}"
-    local project_name
-    project_name="$(compose_project_name "$repo_root")"
-
-    local resolved=""
-    if command -v docker >/dev/null 2>&1; then
-        local declared
-        if ! declared="$(cd "$repo_root" && docker compose config --volumes 2>/dev/null)"; then
-            echo "lib-backup: cannot read the Compose model (COMPOSE_FILE=${COMPOSE_FILE:-docker-compose.yml})" >&2
-            return 1
-        fi
-        if ! printf '%s\n' "$declared" | grep -qx "$volume_key"; then
-            echo "lib-backup: volume ${volume_key} is not declared in the Compose model (COMPOSE_FILE=${COMPOSE_FILE:-docker-compose.yml}); refusing to continue" >&2
-            return 1
-        fi
-        # `docker compose --project-name NAME volume ls` does not honour
-        # `--format` across all compose v2 versions; fall back to plain
-        # text parsing if needed.
-        resolved="$(cd "$repo_root" && docker compose --project-name "$project_name" volume ls 2>/dev/null \
-            | awk '{print $2}' \
-            | grep -E "_${volume_key}\$" \
-            | head -n1 || true)"
+    local model name
+    if ! model="$(cd "$repo_root" && docker compose config 2>/dev/null)"; then
+        echo "lib-backup: cannot read the Compose model (COMPOSE_FILE=${COMPOSE_FILE:-docker-compose.yml})" >&2
+        return 1
     fi
-
-    if [ -z "$resolved" ]; then
-        resolved="${project_name}_${volume_key}"
-        echo "lib-backup: WARN no existing volume found; assuming volume name $resolved" >&2
+    name="$(awk -v key="${volume_key}:" '
+        /^[^ ]/ { volumes = ($1 == "volumes:") }
+        volumes && /^  [^ ]/ { current = $1 }
+        volumes && current == key && /^    name: / { gsub(/"/, "", $2); print $2; exit }
+    ' <<< "$model")"
+    if [ -z "$name" ]; then
+        echo "lib-backup: volume ${volume_key} is not declared in the Compose model (COMPOSE_FILE=${COMPOSE_FILE:-docker-compose.yml}); refusing to continue" >&2
+        return 1
     fi
-    printf '%s\n' "$resolved"
+    printf '%s\n' "$name"
 }
 
 # ---
@@ -206,4 +171,46 @@ parse_manifest() {
         return 1
     fi
     cat "$manifest_path"
+}
+
+# ---
+# verify_manifest <staging-dir>
+#
+# Checks the staged files against <staging-dir>/manifest.json, in both
+# directions: every listed file must match its sha256 and every staged file
+# must be listed. A manifest without entries is damaged, not "0 files verified".
+verify_manifest() {
+    local staging="$1" manifest="$1/manifest.json"
+    if [ ! -f "$manifest" ]; then
+        echo "lib-backup: manifest.json not found in archive" >&2
+        return 1
+    fi
+
+    local entry label sha actual listed="" count=0 failed=""
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        label="${entry#\"}"; label="${label%%\"*}"
+        sha="${entry%\"}"; sha="${sha##*\"}"
+        actual="$(sha256_file "$staging/$label" 2>/dev/null || echo MISSING)"
+        [ "$actual" = "$sha" ] || failed+="  - $label (expected $sha, got $actual)"$'\n'
+        listed+="$label"$'\n'
+        count=$((count + 1))
+    done <<< "$(tr -d '\n' < "$manifest" | grep -oE '"[^"]+": *\{ *"sha256": *"[0-9a-f]{64}"' || true)"
+
+    if [ "$count" -eq 0 ]; then
+        echo "lib-backup: manifest.json lists no files; the archive is damaged" >&2
+        return 1
+    fi
+
+    # Older archives can hold SQLite sidecars, which the restore ignores.
+    while IFS= read -r label; do
+        case "$label" in "" | mcm/mcm.db-wal | mcm/mcm.db-shm) continue ;; esac
+        grep -qxF -- "$label" <<< "$listed" || failed+="  - $label (not listed in the manifest)"$'\n'
+    done <<< "$(cd "$staging" && find . -type f ! -path ./manifest.json | sed 's|^\./||')"
+
+    if [ -n "$failed" ]; then
+        printf 'lib-backup: manifest verification failed for:\n%s' "$failed" >&2
+        return 1
+    fi
+    echo "lib-backup: manifest verified ($count files)"
 }

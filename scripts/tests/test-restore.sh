@@ -42,13 +42,17 @@ mkdir -p "$WORK/bin"
 cat > "$WORK/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 # compose ps lists the services named in FAKE_RUNNING_SERVICES (none by default);
-# volume ls prints nothing, i.e. no volumes listed. config --volumes lists
-# FAKE_COMPOSE_VOLUMES (the dev model by default); compose calls are logged
+# compose config declares FAKE_COMPOSE_VOLUMES (the dev model by default); calls are logged
 # with the COMPOSE_FILE they saw (issue #424).
 if [ "$1" = "compose" ]; then
     echo "COMPOSE_FILE=${COMPOSE_FILE:-} $*" >> "$DOCKER_LOG.compose"
     [ "$2" = "config" ] && [ -n "${FAKE_COMPOSE_FAIL:-}" ] && exit 1
-    [ "$2" = "config" ] && printf '%s\n' ${FAKE_COMPOSE_VOLUMES-mcm_data mosquitto_config mosquitto_data mosquitto_logs}
+    if [ "$2" = "config" ]; then
+        echo "volumes:"
+        for key in ${FAKE_COMPOSE_VOLUMES-mcm_data mosquitto_config mosquitto_data mosquitto_logs}; do
+            printf '  %s:\n    name: stub_%s\n' "$key" "$key"
+        done
+    fi
 fi
 if [ "$1" != "run" ]; then
     [ "${2:-}" = "ps" ] && [ -n "${FAKE_RUNNING_SERVICES:-}" ] && printf '%s\n' $FAKE_RUNNING_SERVICES
@@ -208,7 +212,7 @@ check "partial archive writes passwd" wrote passwd
 COMPOSE_FILE=docker-compose.prod.yml FAKE_RUNNING_SERVICES=mcm run_restore full
 check "COMPOSE_FILE with MCM running exits 2 (got $RC)" [ "$RC" -eq 2 ]
 check "COMPOSE_FILE reaches the volume model" \
-    grep -qxF "COMPOSE_FILE=docker-compose.prod.yml compose config --volumes" "$WORK/docker.log.compose"
+    grep -qxF "COMPOSE_FILE=docker-compose.prod.yml compose config" "$WORK/docker.log.compose"
 check "COMPOSE_FILE reaches the running-services check" \
     grep -qxF "COMPOSE_FILE=docker-compose.prod.yml compose ps --status running --services" "$WORK/docker.log.compose"
 check "COMPOSE_FILE is reported" \
@@ -237,6 +241,43 @@ check "unreadable Compose model exits 1 (got $RC)" [ "$RC" -eq 1 ]
 check "unreadable Compose model is reported" \
     err_has "lib-backup: cannot read the Compose model (COMPOSE_FILE=missing.yml)"
 check "unreadable Compose model touches no volume" no_volume_writes
+
+# Every file the backup captures for the broker is written back.
+make_archive listeners "${FULL[@]}" mosquitto/acl.tls-1 mosquitto/dynamic-security.json
+run_restore listeners
+check "listener archive exits 0 (got $RC)" [ "$RC" -eq 0 ]
+check "listener archive writes acl.tls-1" wrote acl.tls-1
+check "listener archive writes dynamic-security.json" wrote dynamic-security.json
+
+# A listener ACL name reaches a shell in the helper container.
+make_archive quoted mcm/mcm.db "mosquitto/acl.x'y"
+run_restore quoted
+check "unsafe file name exits 1 (got $RC)" [ "$RC" -eq 1 ]
+check "unsafe file name touches no volume" no_volume_writes
+
+# A damaged manifest is refused before any volume is touched; "verified 0
+# files" is not a verification.
+# damaged <name> <expected error>: packs $DAMAGED and expects a refusal.
+DAMAGED="$WORK/staging-full"
+damaged() {
+    tar czf "$WORK/$1.tar.gz" -C "$DAMAGED" .
+    run_restore "$1"
+    check "$1 manifest exits 1 (got $RC)" [ "$RC" -eq 1 ]
+    check "$1 manifest is reported" err_has "$2"
+    check "$1 manifest touches no volume" no_volume_writes
+    check "$1 manifest does not print SUCCESS" no_success
+    make_archive full "${FULL[@]}"
+}
+echo '{"files": {}}' > "$DAMAGED/manifest.json"
+damaged empty "manifest.json lists no files"
+echo 'not json' > "$DAMAGED/manifest.json"
+damaged garbage "manifest.json lists no files"
+sed -i 's/"mosquitto\/acl": {[^}]*}, //' "$DAMAGED/manifest.json"
+damaged incomplete "mosquitto/acl (not listed in the manifest)"
+echo tampered > "$DAMAGED/mosquitto/passwd"
+damaged tampered "mosquitto/passwd (expected "
+run_restore full
+check "intact manifest verifies every file" out_has "manifest verified (${#FULL[@]} files)"
 
 echo "test-restore: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
