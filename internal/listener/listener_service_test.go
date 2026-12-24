@@ -414,6 +414,7 @@ func TestListenerService_Apply_PersistFailure_CompensatesRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	events = nil // only the apply is under test
 	gotErr := svc.Apply(applyCtx, preview.RevisionID, true)
 	if !errors.Is(gotErr, persistErr) {
 		t.Fatalf("Apply() error = %v, want persistence error", gotErr)
@@ -490,6 +491,7 @@ func TestListenerService_Apply_PersistFailure_RestoreFailureSkipsRestart(t *test
 	runner := &orderedRestartRunner{events: &events}
 	svc := NewListenerService(store, nil, runner, nil, WithListenerRevisionID(func() (string, error) { return "one", nil }), WithListenerConfWriter(writer))
 	preview, _ := svc.Preview(context.Background(), []listeners.ListenerSpec{listenerSpec("one", 1883)}, PreviewOptions{})
+	events = nil // only the apply is under test
 	err := svc.Apply(context.Background(), preview.RevisionID, true)
 	if !errors.Is(err, persistErr) || !errors.Is(err, restoreErr) {
 		t.Fatalf("Apply() error = %v, want persistence and restore errors", err)
@@ -520,12 +522,13 @@ func TestListenerService_Apply_PersistFailure_CompensatingRestartFailure(t *test
 
 func TestListenerService_Apply_SnapshotFailure_NoSQLitePersist(t *testing.T) {
 	store := newInMemoryListenerStore(nil)
-	w := &fakeConfWriter{snapshotErr: errors.New("read-only fs")}
+	w := &fakeConfWriter{}
 	svc := NewListenerService(store, nil, okRestartRunner{}, nil,
 		WithListenerRevisionID(func() (string, error) { return "one", nil }),
 		WithListenerConfWriter(w),
 	)
 	preview, _ := svc.Preview(context.Background(), []listeners.ListenerSpec{listenerSpec("one", 1883)}, PreviewOptions{})
+	w.snapshotErr = errors.New("read-only fs")
 	if err := svc.Apply(context.Background(), preview.RevisionID, true); !errors.Is(err, ErrListenerRestartFailed) {
 		t.Fatalf("Apply() error = %v, want ErrListenerRestartFailed", err)
 	}
@@ -573,5 +576,37 @@ func TestListenerServiceStartsFromTheBrokerFile(t *testing.T) {
 	rows, err = newTestService(store, WithListenerConfWriter(writer)).List(ctx)
 	if err != nil || len(rows) != 1 || rows[0].ID != "mine" {
 		t.Fatalf("List() = %+v, %v; want the stored listener", rows, err)
+	}
+}
+
+// TestListenerService_Apply_RejectsExternalChange pins issue #454: a
+// mosquitto.conf edited after the preview must not be overwritten.
+func TestListenerService_Apply_RejectsExternalChange(t *testing.T) {
+	store := newInMemoryListenerStore(nil)
+	w := &fakeConfWriter{snapshot: []byte("listener 1883")}
+	svc := newTestService(store, WithListenerConfWriter(w))
+	desired := []listeners.ListenerSpec{listenerSpec("one", 1883)}
+	preview, err := svc.Preview(context.Background(), desired, PreviewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w.snapshot = []byte("listener 1883\nmax_connections 5")
+	if err := svc.Apply(context.Background(), preview.RevisionID, true); !errors.Is(err, ErrListenerPreviewStale) {
+		t.Fatalf("Apply() error = %v, want ErrListenerPreviewStale", err)
+	}
+	if w.writeCalls != 0 || w.restoreCalls != 0 {
+		t.Errorf("writes = %d, restores = %d; want the file untouched", w.writeCalls, w.restoreCalls)
+	}
+	if rows, _ := store.ListListenerSpecs(context.Background()); len(rows) != 0 {
+		t.Errorf("stored listeners = %v, want none", rows)
+	}
+
+	preview, err = svc.Preview(context.Background(), desired, PreviewOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Apply(context.Background(), preview.RevisionID, true); err != nil {
+		t.Fatalf("Apply() of a new preview error = %v", err)
 	}
 }

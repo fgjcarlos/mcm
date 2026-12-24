@@ -59,9 +59,11 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${REPO_ROOT}/scripts/lib-docker-host-gid.sh"
 export_docker_host_gid
 source "${REPO_ROOT}/scripts/lib-e2e-admin.sh"
+source "${REPO_ROOT}/scripts/lib-e2e-stack.sh"
+use_e2e_stack verify
 
 COMPOSE="docker compose"
-PORT="${MCM_PORT:-8080}"
+PORT="$MCM_PORT"
 HOST_URL="http://localhost:${PORT}"
 
 WAIT_SECONDS="${E2E_VERIFY_WAIT_SECONDS:-180}"

@@ -27,7 +27,17 @@ function MQTTUsersPanel({ token, onLogout, role = '', startOnboarding = false, o
   // rule, the preview and the apply in one place. It opens at the user
   // step from "Add User" and at the rule step for an existing user. The
   // dashboard's "Connect an application" action (#354) opens it on mount.
-  const [onboarding, setOnboarding] = useState<{ stage: 'user' | 'rule'; username: string } | null>(() => (startOnboarding && canWrite ? { stage: 'user', username: '' } : null))
+  const [onboarding, setOnboarding] = useState<{ id: number; stage: 'user' | 'rule'; username: string } | null>(() => (startOnboarding && canWrite ? { id: 0, stage: 'user', username: '' } : null))
+  // The id keys the journey: another user gets a clean one, the same user keeps it.
+  const lastJourneyId = useRef(0)
+  // Passwords shown only once: the ones of a journey the operator left stay
+  // on screen, because the server cannot return them again.
+  const [createdPasswords, setCreatedPasswords] = useState<Array<{ journey: number; username: string; password: string }>>([])
+  const forgetPassword = (journey: number) => setCreatedPasswords((all) => all.filter((created) => created.journey !== journey))
+  const openOnboarding = (stage: 'user' | 'rule', username: string) => {
+    if (onboarding?.username === username) return
+    setOnboarding({ id: ++lastJourneyId.current, stage, username })
+  }
   // The account whose direct ACL rules are open (#360).
   const [rulesFor, setRulesFor] = useState<string | null>(null)
   const [resetUserId, setResetUserId] = useState<number | null>(null)
@@ -136,7 +146,7 @@ function MQTTUsersPanel({ token, onLogout, role = '', startOnboarding = false, o
         <button
           type="button"
           onClick={() => {
-            setOnboarding({ stage: 'user', username: '' })
+            openOnboarding('user', '')
           }}
           disabled={!canWrite}
           title={!canWrite ? permissionTitle('mqttUser.write') : undefined}
@@ -153,6 +163,7 @@ function MQTTUsersPanel({ token, onLogout, role = '', startOnboarding = false, o
 
       {onboarding ? (
         <UserOnboardingFlow
+          key={onboarding.id}
           token={token}
           onLogout={onLogout}
           role={role}
@@ -162,10 +173,27 @@ function MQTTUsersPanel({ token, onLogout, role = '', startOnboarding = false, o
           onMutation={onMutation}
           onApplyStart={onApplyStart}
           onApplySuccess={onApplySuccess}
-          onUserCreated={() => { fetchUsers() }}
-          onClose={() => setOnboarding(null)}
+          onPasswordDismissed={() => forgetPassword(onboarding.id)}
+          onUserCreated={(username, password) => {
+            fetchUsers()
+            setCreatedPasswords((all) => [...all, { journey: onboarding.id, username, password }])
+            // A response that outlived its journey must not rename the one now open.
+            setOnboarding((open) => (open?.id === onboarding.id ? { ...open, username } : open))
+          }}
+          onClose={() => { forgetPassword(onboarding.id); setOnboarding(null) }}
         />
       ) : null}
+
+      {createdPasswords.filter((created) => created.journey !== onboarding?.id).map((created) => (
+        <div key={created.journey} className={notice.caution}>
+          <p className="font-semibold text-lamp">Save the password of {created.username}</p>
+          <p className="mt-1">This password will not be shown again.</p>
+          <pre className={`mt-3 ${codeBlock}`}>{created.password}</pre>
+          <button type="button" onClick={() => forgetPassword(created.journey)} className={`mt-3 ${leverSecondary}`}>
+            Dismiss
+          </button>
+        </div>
+      ))}
 
       {rulesFor ? (
         <UserRulesPanel
@@ -254,7 +282,7 @@ function MQTTUsersPanel({ token, onLogout, role = '', startOnboarding = false, o
                         <button
                           type="button"
                           onClick={() => {
-                            setOnboarding({ stage: 'rule', username: user.username })
+                            openOnboarding('rule', user.username)
                           }}
                           disabled={!canWriteRule}
                           title={!canWriteRule ? permissionTitle('acl.write') : undefined}

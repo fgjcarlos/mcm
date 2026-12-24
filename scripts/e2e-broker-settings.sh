@@ -14,7 +14,9 @@ readonly RED='\033[0;31m'
 readonly YELLOW='\033[0;33m'
 readonly RESET='\033[0m'
 
-MCM_BASE_URL="${MCM_BASE_URL:-http://127.0.0.1:8080}"
+source "$(dirname "${BASH_SOURCE[0]}")/lib-e2e-stack.sh"
+use_e2e_stack broker-settings
+MCM_BASE_URL="${MCM_BASE_URL:-http://127.0.0.1:${MCM_PORT}}"
 
 if [[ -z "${MCM_AUTH_TOKEN:-}" ]]; then
     printf '%b\n' "${RED}✗ MCM_AUTH_TOKEN is required${RESET}" >&2

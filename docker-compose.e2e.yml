@@ -1,0 +1,14 @@
+# Overlay for the e2e stacks; scripts/lib-e2e-stack.sh sets the variables.
+# The broker publishes nothing: every MQTT probe runs inside the stack network.
+services:
+  mosquitto:
+    container_name: ${COMPOSE_PROJECT_NAME:?}-mosquitto
+    ports: !reset []
+  mcm:
+    container_name: ${COMPOSE_PROJECT_NAME:?}-server
+    ports: !override
+      - "127.0.0.1:${MCM_PORT:?}:8080"
+    environment:
+      MCM_MOSQUITTO_DEPLOY_CONTAINER_NAME: ${COMPOSE_PROJECT_NAME:?}-mosquitto
+      # MCM restarts the broker through Compose: it needs the project name.
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:?}

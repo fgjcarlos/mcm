@@ -165,16 +165,17 @@ func recoveryEntries(paths []ACLFile, passwdPath string, req ApplyRequest) ([]re
 		if len(entries) >= maxRecoveryEntries {
 			return fmt.Errorf("recovery entry count exceeds %d", maxRecoveryEntries)
 		}
-		entry := recoveryEntry{Path: path, Body: body, Snapshot: snapshot, Remove: remove, Mode: 0o600}
+		// The backup is the snapshot of the request, not the file on disk: a
+		// rollback runs while the disk still holds the rejected content, and
+		// it may bring back a file the rejected apply deleted.
+		entry := recoveryEntry{Path: path, Body: body, Snapshot: snapshot, Remove: remove, Mode: 0o600, Exists: snapshot != ""}
 		info, err := os.Stat(path)
 		if err == nil {
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("snapshot target %q: not a regular file", path)
+			}
 			entry.Exists = true
 			entry.Mode = info.Mode().Perm()
-			data, readErr := readBounded(path, maxRecoveryBytes)
-			if readErr != nil {
-				return fmt.Errorf("snapshot target %q: %w", path, readErr)
-			}
-			entry.Snapshot = string(data)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

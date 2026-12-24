@@ -52,7 +52,8 @@ type UserOnboardingFlowProps = {
   onMutation?: (mutationID: number) => void
   onApplyStart?: () => number
   onApplySuccess?: (mutationWatermark: number) => void
-  onUserCreated?: (username: string) => void
+  onUserCreated?: (username: string, password: string) => void
+  onPasswordDismissed?: () => void
   onClose?: () => void
 }
 
@@ -122,6 +123,7 @@ export default function UserOnboardingFlow({
   onApplyStart,
   onApplySuccess,
   onUserCreated,
+  onPasswordDismissed,
   onClose = () => {},
 }: UserOnboardingFlowProps) {
   const canWriteUser = can(role, 'mqttUser.write')
@@ -180,7 +182,7 @@ export default function UserOnboardingFlow({
       setPasswordCopied(false)
       setPasswordCopyFailed(false)
       onMutation?.(mutationID)
-      onUserCreated?.(created.username)
+      onUserCreated?.(created.username, created.password)
       setStage('rule')
     } catch (err) {
       if (isUnauthorizedResponseError(err)) return
@@ -364,7 +366,7 @@ export default function UserOnboardingFlow({
             </button>
             <button
               type="button"
-              onClick={() => { setCreatedPassword(''); setPasswordCopied(false); setPasswordCopyFailed(false) }}
+              onClick={() => { onPasswordDismissed?.(); setCreatedPassword(''); setPasswordCopied(false); setPasswordCopyFailed(false) }}
               className={leverSecondary}
             >
               Dismiss

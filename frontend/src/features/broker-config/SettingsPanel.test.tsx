@@ -504,4 +504,38 @@ describe('SettingsPanel', () => {
     render(<SettingsPanel token="tok" onLogout={() => {}} role="admin" />)
     expect(await screen.findByText('Broker settings are not configured on this MCM instance.')).toBeInTheDocument()
   })
+
+  it('disables Apply after an edit until a new preview is generated (S8)', async () => {
+    const user = userEvent.setup()
+    renderPanel()
+    await screen.findByText('Persistence and autosave')
+    await user.click(screen.getByRole('button', { name: 'Preview changes' }))
+    await screen.findByText(/revision-123/)
+    await confirmMFA(user)
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled()
+
+    await user.selectOptions(screen.getByLabelText('persistence value'), 'false')
+
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+    expect(screen.getByText('The form changed after this preview. Preview the changes again to apply.')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Preview changes' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled())
+  })
+
+  it('keeps Apply disabled for an edit made while the preview is in flight (S8)', async () => {
+    let resolvePreview: (response: Response) => void = () => {}
+    const user = userEvent.setup()
+    renderPanel({
+      'POST /api/v1/broker/settings/preview': () => new Promise<Response>((resolve) => { resolvePreview = resolve }),
+    })
+    await screen.findByText('Persistence and autosave')
+    await user.click(screen.getByRole('button', { name: 'Preview changes' }))
+    await user.selectOptions(screen.getByLabelText('persistence value'), 'false')
+    resolvePreview(jsonResponse(preview))
+    await screen.findByText(/revision-123/)
+    await confirmMFA(user)
+
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+  })
 })

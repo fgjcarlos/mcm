@@ -198,7 +198,7 @@ Both settings must point at the same volume. In the dev stack the `mosquitto_con
 ├── revisions/20260101T120000Z-a1b2c3d4/
 │   ├── ca.crt        # authority that signs the broker certificate
 │   ├── chain.crt     # intermediate chain, optional
-│   ├── server.crt    # the certificate the broker serves
+│   ├── server.crt    # the certificate the broker serves, followed by the intermediate chain
 │   └── server.key    # the private key (0600)
 └── active -> revisions/20260101T120000Z-a1b2c3d4
 

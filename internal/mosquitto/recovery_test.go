@@ -471,3 +471,45 @@ func TestDockerApplierApplyCommitsAndRecoversJournal(t *testing.T) {
 		}
 	}
 }
+
+// TestRecoverInterruptedRollbackRestoresThePreviousFiles pins issue #453: a
+// rollback replaces a rejected configuration, so an MCM that dies during it
+// must come back to the files the rollback was writing, not to the rejected
+// ones it found on disk.
+func TestRecoverInterruptedRollbackRestoresThePreviousFiles(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	aclPath := filepath.Join(dir, "acl")
+	passwdPath := filepath.Join(dir, "passwd")
+	listenerPath := filepath.Join(dir, "acl.tls")
+	writeFileOrFatal(t, aclPath, "rejected acl")
+	writeFileOrFatal(t, passwdPath, "rejected passwd")
+	// The rejected apply had deleted the listener file.
+
+	rollback := ApplyRequest{
+		ACLBody: "old acl", ACLSnapshot: "old acl",
+		PasswdBody: "old passwd", PasswdSnapshot: "old passwd",
+		ListenerACLFiles: []ACLFile{{Path: listenerPath, Body: "old listener acl", Snapshot: "old listener acl"}},
+	}
+	// Staging leaves the journal a process killed before the first rename
+	// would leave.
+	if _, _, _, err := stageTransaction(context.Background(), aclPath, passwdPath, rollback); err != nil {
+		t.Fatalf("stage rollback: %v", err)
+	}
+
+	fresh := FileApplier{ACLPath: aclPath, PasswdPath: passwdPath, ReloadCommand: []string{"reload"}, ReloadRunner: &fakeRunner{}}
+	if recovered, err := fresh.RecoverInterruptedApply(); err != nil || !recovered {
+		t.Fatalf("RecoverInterruptedApply() = %v, %v; want true, nil", recovered, err)
+	}
+	for path, want := range map[string]string{aclPath: "old acl", passwdPath: "old passwd", listenerPath: "old listener acl"} {
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Errorf("read %s: %v", path, err)
+			continue
+		}
+		if string(got) != want {
+			t.Errorf("%s = %q, want %q", path, got, want)
+		}
+	}
+}

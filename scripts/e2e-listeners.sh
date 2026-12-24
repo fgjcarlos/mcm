@@ -12,7 +12,9 @@ readonly YELLOW='\033[0;33m'
 readonly RESET='\033[0m'
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MCM_BASE_URL="${MCM_BASE_URL:-http://127.0.0.1:8080}"
+source "${REPO_ROOT}/scripts/lib-e2e-stack.sh"
+use_e2e_stack listeners
+MCM_BASE_URL="${MCM_BASE_URL:-http://127.0.0.1:${MCM_PORT}}"
 MCM_E2E_LISTENER_PORT="${MCM_E2E_LISTENER_PORT:-1884}"
 MCM_E2E_WS_PORT=9001
 MCM_MOSQUITTO_COMPOSE_PATH="${MCM_MOSQUITTO_COMPOSE_PATH:-}"
@@ -122,7 +124,8 @@ apply() {
 }
 
 listener_accepts_ws() {
-    docker run --rm -i --network mcm_default \
+    docker run --rm -i --network "${COMPOSE_PROJECT_NAME}_default" \
+        -e MCM_E2E_WS_HOST="${COMPOSE_PROJECT_NAME}-mosquitto" \
         -e MCM_MOSQUITTO_USERNAME -e MCM_MOSQUITTO_PASSWORD \
         python:3.12-slim sh -ec 'python -m pip install --no-cache-dir paho-mqtt==2.1.0 >/dev/null && exec python3 -' \
         <<'PY' >/dev/null 2>&1
@@ -132,7 +135,7 @@ client = mqtt.Client(transport="websockets")
 client.username_pw_set(os.environ["MCM_MOSQUITTO_USERNAME"], os.environ["MCM_MOSQUITTO_PASSWORD"])
 client.ws_set_options(path="/mqtt")
 try:
-    client.connect("mcm-mosquitto", 9001, 5)
+    client.connect(os.environ["MCM_E2E_WS_HOST"], 9001, 5)
     client.disconnect()
 except Exception:
     raise SystemExit(1)
@@ -186,8 +189,8 @@ listener_accepts_mqtt() {
         LISTENER_PROBE_MODE=docker
         # Probe the broker over Compose's service network, not the published host
         # port. Suppress client output so no broker credentials can leak to logs.
-        docker run --rm --network mcm_default eclipse-mosquitto:2.0 \
-            mosquitto_pub -h mcm-mosquitto -p "$MCM_E2E_LISTENER_PORT" \
+        docker run --rm --network "${COMPOSE_PROJECT_NAME}_default" eclipse-mosquitto:2.0 \
+            mosquitto_pub -h "${COMPOSE_PROJECT_NAME}-mosquitto" -p "$MCM_E2E_LISTENER_PORT" \
             -u "$MCM_MOSQUITTO_USERNAME" -P "$MCM_MOSQUITTO_PASSWORD" \
             -t 'mcm/listeners/e2e-probe' -m 'probe' >/dev/null 2>&1
         return $?
@@ -224,18 +227,18 @@ fi
 
 if command -v docker >/dev/null 2>&1; then
     TCP_EXPECTED_PAYLOAD="tcp-roundtrip-${$}-${RANDOM}-$(date +%s)"
-    if ! TCP_ROUNDTRIP="$(docker run --rm --network mcm_default \
+    if ! TCP_ROUNDTRIP="$(docker run --rm --network "${COMPOSE_PROJECT_NAME}_default" \
         -e MCM_MOSQUITTO_USERNAME -e MCM_MOSQUITTO_PASSWORD \
         eclipse-mosquitto:2.0 sh -ec '
         topic="mcm/healthcheck"
         expected="$2"
         output=/tmp/mcm-listener-message
-        mosquitto_sub -h mcm-mosquitto -p "$1" \
+        mosquitto_sub -h mosquitto -p "$1" \
             -u "$MCM_MOSQUITTO_USERNAME" -P "$MCM_MOSQUITTO_PASSWORD" \
             -t "$topic" -q 1 -W 12 > "$output" 2>&1 &
         subscriber=$!
         sleep 1
-        mosquitto_pub -h mcm-mosquitto -p "$1" \
+        mosquitto_pub -h mosquitto -p "$1" \
             -u "$MCM_MOSQUITTO_USERNAME" -P "$MCM_MOSQUITTO_PASSWORD" \
             -t "$topic" -q 1 -m "$expected"
         wait "$subscriber" || true
@@ -254,11 +257,11 @@ if command -v docker >/dev/null 2>&1; then
     [[ "$TCP_ROUNDTRIP" == "$TCP_EXPECTED_PAYLOAD" ]] || fail 'TCP listener round-trip payload mismatch'
     pass 10 'TCP publish/subscribe round-trip'
 else
-    fail 'Docker is required for listener transport checks on mcm_default'
+    fail 'Docker is required for listener transport checks on the stack network'
 fi
 
-docker run --rm -i --network mcm_default \
-    -e MCM_E2E_WS_HOST=mcm-mosquitto \
+docker run --rm -i --network "${COMPOSE_PROJECT_NAME}_default" \
+    -e MCM_E2E_WS_HOST="${COMPOSE_PROJECT_NAME}-mosquitto" \
     -e MCM_MOSQUITTO_USERNAME -e MCM_MOSQUITTO_PASSWORD \
     python:3.12-slim sh -ec 'python -m pip install --no-cache-dir paho-mqtt==2.1.0 >/dev/null && exec python3 -' \
     <<'PY' || fail 'WS publish/subscribe round-trip failed'
@@ -294,7 +297,7 @@ client.on_connect = on_connect
 client.on_subscribe = on_subscribe
 client.on_message = on_message
 try:
-    client.connect(os.environ.get("MCM_E2E_WS_HOST", "mcm-mosquitto"), 9001, 10)
+    client.connect(os.environ["MCM_E2E_WS_HOST"], 9001, 10)
     client.loop_start()
     if not connected.wait(8):
         raise RuntimeError("WS connection was not established")

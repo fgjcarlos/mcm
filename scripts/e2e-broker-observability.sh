@@ -14,16 +14,14 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${REPO_ROOT}/scripts/lib-docker-host-gid.sh"
 export_docker_host_gid
 source "${REPO_ROOT}/scripts/lib-e2e-admin.sh"
+source "${REPO_ROOT}/scripts/lib-e2e-stack.sh"
+use_e2e_stack broker-observability
 
-HOST_URL="${MCM_BASE_URL:-http://127.0.0.1:8080}"
+HOST_URL="http://127.0.0.1:${MCM_PORT}"
 WAIT_SECONDS="${E2E_BROKER_OBSERVABILITY_WAIT_SECONDS:-60}"
 DIAGNOSTICS_PATH="/api/v1/broker/diagnostics"
 
 cd "$REPO_ROOT"
-
-compose() {
-    docker compose -f docker-compose.yml -p mcm "$@"
-}
 
 cleanup() {
     local rc=$?
@@ -34,7 +32,7 @@ cleanup() {
     if [ -n "${login_file:-}" ]; then
         rm -f "$login_file"
     fi
-    compose down -v >/dev/null 2>&1 || true
+    docker compose down -v >/dev/null 2>&1 || true
     exit "$rc"
 }
 trap cleanup EXIT
@@ -49,7 +47,7 @@ echo "--- e2e-broker-observability: compose up ---"
 # The MCM container reaches the Docker daemon through the host's socket
 # group. The image bakes the conventional GID 999 at build time, but the
 # socket of this host can live under another GID.
-compose up -d --no-build
+docker compose up -d --no-build
 
 echo "--- waiting for MCM (up to ${WAIT_SECONDS}s) ---"
 deadline=$((SECONDS + WAIT_SECONDS))
@@ -141,7 +139,7 @@ TEST_SUFFIX="$(date +%s)-$$"
 TEST_TOPIC="mcm/healthcheck"
 TEST_CLIENT="mcm-e2e-observability-${TEST_SUFFIX}"
 before_count="$(jq -r '.sources.observed_traffic.message_count' "$response_file")"
-compose exec -T mosquitto mosquitto_pub -h 127.0.0.1 -p 1883 \
+docker compose exec -T mosquitto mosquitto_pub -h 127.0.0.1 -p 1883 \
     -u admin -P mcm-dev-broker-password -i "$TEST_CLIENT" \
     -t "$TEST_TOPIC" -q 1 -m "observability-${TEST_SUFFIX}" >/dev/null
 

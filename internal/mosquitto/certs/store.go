@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,7 +22,8 @@ const (
 	CAFileName = "ca.crt"
 	// ChainFileName holds the intermediate certificate bundle.
 	ChainFileName = "chain.crt"
-	// ServerCertFileName holds the leaf certificate.
+	// ServerCertFileName holds the leaf certificate followed by its
+	// intermediates: Mosquitto sends only what its certfile contains.
 	ServerCertFileName = "server.crt"
 	// ServerKeyFileName holds the private key.
 	ServerKeyFileName = "server.key"
@@ -128,7 +130,13 @@ func (s *Store) SaveRevision(profile, revisionID string, in Input) (Files, error
 		}
 	}
 
-	certPEM := encodeCertificates(leaf)
+	served := leaf
+	for _, certificate := range chainCerts {
+		if !slices.ContainsFunc(served, certificate.Equal) {
+			served = append(served, certificate)
+		}
+	}
+	certPEM := encodeCertificates(served)
 	keyPEM, err := encodePrivateKey(key)
 	if err != nil {
 		return Files{}, err

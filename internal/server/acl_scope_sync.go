@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/fgjcarlos/mcm/internal/acl"
@@ -27,14 +28,16 @@ type listenerSpecStore interface {
 // and removes the option again when the last scoped rule of the listener
 // is gone: MCM writes the broker-wide file into the listener again and
 // deletes the file it owned.
+//
+// An acl_file the operator chose is never touched: scoped rules for that
+// listener are reported as not wired and the deploy refuses them.
 type aclScopeSync struct {
 	store   listenerSpecStore
 	rules   acl.Store
 	aclPath string
 }
 
-// Sync updates the acl_file option of every listener that owns scoped
-// rules.
+// Sync updates the acl_file option of the listeners MCM manages it for.
 func (s *aclScopeSync) Sync(ctx context.Context) error {
 	if s == nil || s.store == nil || s.aclPath == "" {
 		return nil
@@ -55,11 +58,19 @@ func (s *aclScopeSync) Sync(ctx context.Context) error {
 		return fmt.Errorf("list listener specs: %w", err)
 	}
 	for _, spec := range specs {
+		declared := strings.TrimSpace(spec.Options["acl_file"])
+		_, owns := scoped[spec.ID]
+		// The broker-wide file is also MCM's: it stands for "no file of its
+		// own", so a listener that gains scoped rules moves to its own file.
+		inherits := owns && filepath.Base(declared) == filepath.Base(s.aclPath)
+		if declared != "" && !inherits && filepath.Base(declared) != mosquitto.ListenerACLFileName(spec.ID) {
+			continue
+		}
 		want := ""
-		if _, owns := scoped[spec.ID]; owns {
+		if owns {
 			want = mosquitto.ListenerACLPath(s.aclPath, spec.ID)
 		}
-		if strings.TrimSpace(spec.Options["acl_file"]) == want {
+		if declared == want {
 			continue
 		}
 		if err := s.setACLFile(ctx, spec.ID, want); err != nil {

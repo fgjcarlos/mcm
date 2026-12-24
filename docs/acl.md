@@ -101,7 +101,9 @@ path in the `acl_file` of the listener. The broker path is resolved
 against the `acl_file` of the configuration head — the path the broker
 uses for the broker-wide file — so the file of a listener always sits next
 to it. A file MCM does not manage (an operator-provided path) keeps the
-value it was given.
+value it was given, and creating or deleting rules never changes it. MCM
+recognizes its own files by their name, `acl.<listener id>`, so an operator
+file needs a different one, other than the name of the broker-wide file.
 
 ### Activating a listener scope
 

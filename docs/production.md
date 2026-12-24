@@ -80,9 +80,11 @@ docker compose up -d
 | `MCM_BROKER_TLS_PORT` | `8883` | Public port of the MQTT TLS listener. |
 | `MCM_SUBNET` | `172.31.213.0/28` | Private network of the stack. Change it if the host already uses it. |
 
-To change the broker password of MCM, set it in the broker first, then put the
-same value in `.env` and recreate the containers. Changing only `.env` leaves
-MCM unable to connect:
+To change the broker password of MCM, change `MCM_MOSQUITTO_PASSWORD` in `.env`,
+recreate the containers and apply a deployment from the panel: MCM cannot
+connect to the broker until that apply writes the new password.
+
+To avoid the interruption, set the password in the broker first:
 
 ```bash
 docker compose exec mosquitto mosquitto_passwd -b /mosquitto/config/passwd mcm "$NEW_PASSWORD"
@@ -664,7 +666,7 @@ empty stack is the intended `--overwrite` case. The script:
 Run the recovery drill in an isolated environment with explicitly
 selected volumes (`task down` first; do not operate on a live
 deployment). The `scripts/e2e-recovery.sh` test in CI runs the full
-flow end-to-end:
+flow end-to-end, in its own Compose project (`mcm-e2e-recovery`):
 
 1. Apply a known-good config (creates an MQTT user + ACL).
 2. Run `scripts/backup.sh` to capture the state.

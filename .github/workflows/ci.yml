@@ -244,6 +244,10 @@ jobs:
       - name: e2e .env guard tests
         run: bash scripts/tests/test-e2e-env-guard.sh
 
+      # Issue #465: the e2e scripts run apart from the developer's stack.
+      - name: e2e stack isolation tests
+        run: bash scripts/tests/test-e2e-isolation.sh
+
       - name: local secrets stay ignored
         run: bash scripts/tests/test-local-secrets-ignored.sh
 
@@ -479,11 +483,13 @@ jobs:
       - name: Validate listener restart prerequisites
         run: |
           docker run --rm --entrypoint docker mcm:dev compose version
-          # Validate the merge of the repo dev compose and the e2e
-          # override; the standalone override file is intentionally
-          # minimal so it inherits image/build/volumes from the base.
-          docker compose -f docker-compose.yml -p mcm \
-            -f /tmp/docker-compose.e2e.yml config --quiet
+          # Validate the merge of the repo dev compose, this override and the
+          # e2e overlay. The override is intentionally minimal so it inherits
+          # image/build/volumes from the base; MCM reads its ports, and
+          # docker-compose.e2e.yml replaces what is published.
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack listeners /tmp/docker-compose.e2e.yml
+          docker compose config --quiet
       - name: Start mcm + mosquitto
         env:
           MCM_AUTH_JWT_SECRET: ci-smoke-jwt-secret-at-least-32-chars-long
@@ -500,15 +506,16 @@ jobs:
           # socket group. The image bakes the conventional GID 999 at build
           # time, but this runner's socket can live under another GID.
           export DOCKER_HOST_GID=$(stat -c '%g' /var/run/docker.sock)
-          docker compose -f docker-compose.yml -p mcm \
-            -f /tmp/docker-compose.e2e.yml up --no-build -d
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack listeners /tmp/docker-compose.e2e.yml
+          docker compose up --no-build -d
           # wait for mcm; authenticate with the explicit CI fixture credentials
           for i in $(seq 1 30); do
             sleep 1
-            if curl -fsS http://127.0.0.1:8080/livez >/dev/null; then break; fi
+            if curl -fsS http://127.0.0.1:${MCM_PORT}/livez >/dev/null; then break; fi
           done
           ADMIN_PASS="$MCM_BOOTSTRAP_ADMIN_PASSWORD"
-          LOGIN=$(curl -sS -X POST http://127.0.0.1:8080/api/v1/auth/login \
+          LOGIN=$(curl -sS -X POST http://127.0.0.1:${MCM_PORT}/api/v1/auth/login \
             -H 'Content-Type: application/json' \
             -d "{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}")
           MCM_AUTH_TOKEN=$(echo "$LOGIN" | jq -r .token)
@@ -526,8 +533,9 @@ jobs:
       - name: Cleanup
         if: always()
         run: |
-          docker compose -f docker-compose.yml \
-            -f /tmp/docker-compose.e2e.yml down -v
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack listeners /tmp/docker-compose.e2e.yml
+          docker compose down -v
 
   e2e-broker-settings:
     needs: image
@@ -558,13 +566,15 @@ jobs:
           # socket group. The image bakes the conventional GID 999 at build
           # time, but this runner's socket can live under another GID.
           export DOCKER_HOST_GID=$(stat -c '%g' /var/run/docker.sock)
-          docker compose -f docker-compose.yml -p mcm up --no-build -d
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack broker-settings
+          docker compose up --no-build -d
           for i in $(seq 1 30); do
             sleep 1
-            if curl -fsS http://127.0.0.1:8080/livez >/dev/null; then break; fi
+            if curl -fsS http://127.0.0.1:${MCM_PORT}/livez >/dev/null; then break; fi
           done
           ADMIN_PASS="$MCM_BOOTSTRAP_ADMIN_PASSWORD"
-          LOGIN=$(curl -sS -X POST http://127.0.0.1:8080/api/v1/auth/login \
+          LOGIN=$(curl -sS -X POST http://127.0.0.1:${MCM_PORT}/api/v1/auth/login \
             -H 'Content-Type: application/json' \
             -d "{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}")
           MCM_AUTH_TOKEN=$(echo "$LOGIN" | jq -r .token)
@@ -585,7 +595,10 @@ jobs:
         run: bash scripts/e2e-broker-settings.sh
       - name: Cleanup
         if: always()
-        run: docker compose -f docker-compose.yml -p mcm down -v
+        run: |
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack broker-settings
+          docker compose down -v
 
   e2e-broker-observability:
     needs: image
@@ -610,14 +623,19 @@ jobs:
           # socket group. The image bakes the conventional GID 999 at build
           # time, but this runner's socket can live under another GID.
           export DOCKER_HOST_GID=$(stat -c '%g' /var/run/docker.sock)
-          docker compose -f docker-compose.yml -p mcm up --no-build -d
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack broker-observability
+          docker compose up --no-build -d
       - name: Run broker observability e2e script
         # Exercise live TCP/MQTT, explicit $SYS metrics, broker-owned log
         # ingestion and the readiness/diagnostics contract against Mosquitto.
         run: bash scripts/e2e-broker-observability.sh
       - name: Cleanup
         if: always()
-        run: docker compose -f docker-compose.yml -p mcm down -v
+        run: |
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack broker-observability
+          docker compose down -v
 
   e2e-broker-tls:
     needs: image
@@ -661,8 +679,9 @@ jobs:
       - name: Validate the compose merge
         run: |
           docker run --rm --entrypoint docker mcm:dev compose version
-          docker compose -f docker-compose.yml -p mcm \
-            -f /tmp/docker-compose.e2e.yml config --quiet
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack broker-tls /tmp/docker-compose.e2e.yml
+          docker compose config --quiet
       - name: Start mcm + mosquitto
         env:
           MCM_AUTH_JWT_SECRET: ci-smoke-jwt-secret-at-least-32-chars-long
@@ -673,14 +692,15 @@ jobs:
           # socket group. The image bakes the conventional GID 999 at build
           # time, but this runner's socket can live under another GID.
           export DOCKER_HOST_GID=$(stat -c '%g' /var/run/docker.sock)
-          docker compose -f docker-compose.yml -p mcm \
-            -f /tmp/docker-compose.e2e.yml up --no-build -d
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack broker-tls /tmp/docker-compose.e2e.yml
+          docker compose up --no-build -d
           for i in $(seq 1 30); do
             sleep 1
-            if curl -fsS http://127.0.0.1:8080/livez >/dev/null; then break; fi
+            if curl -fsS http://127.0.0.1:${MCM_PORT}/livez >/dev/null; then break; fi
           done
           ADMIN_PASS="$MCM_BOOTSTRAP_ADMIN_PASSWORD"
-          LOGIN=$(curl -sS -X POST http://127.0.0.1:8080/api/v1/auth/login \
+          LOGIN=$(curl -sS -X POST http://127.0.0.1:${MCM_PORT}/api/v1/auth/login \
             -H 'Content-Type: application/json' \
             -d "{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}")
           MCM_AUTH_TOKEN=$(echo "$LOGIN" | jq -r .token)
@@ -703,8 +723,9 @@ jobs:
       - name: Cleanup
         if: always()
         run: |
-          docker compose -f docker-compose.yml \
-            -f /tmp/docker-compose.e2e.yml down -v
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack broker-tls /tmp/docker-compose.e2e.yml
+          docker compose down -v
 
   e2e-configuration-ui:
     name: Configuration journey in a real browser

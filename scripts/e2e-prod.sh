@@ -170,8 +170,21 @@ for attempt in $(seq 1 15); do
     sleep 1
 done
 
-step 'the state survives recreating the containers'
 [ "$(docker inspect -f '{{.RestartCount}}' "$(docker compose ps -q mcm)")" = 0 ] || fail 'MCM was restarted along the way'
+
+step 'a deployment writes a broker password changed only in the environment'
+MCM_MOSQUITTO_PASSWORD="$(openssl rand -hex 32)"
+docker compose up -d --no-build
+curl -fsS --retry 60 --retry-delay 1 --retry-all-errors "$HOST_URL/livez" >/dev/null || fail 'MCM did not start'
+if curl -fsS "$HOST_URL/readyz" >/dev/null 2>&1; then fail 'the broker already accepts the new password'; fi
+api POST /api/v1/deployments/preview 200
+[ "$(jq -r .has_changes "$WORK/out")" = true ] || fail 'the preview does not show the new password'
+jq '{revision_id}' "$WORK/out" > "$WORK/body"
+api POST /api/v1/deployments/apply 200 "$WORK/body"
+[ "$(jq -r .status "$WORK/out")" = active_verified ] || fail "password change not verified: $(cat "$WORK/out")"
+wait_ready
+
+step 'the state survives recreating the containers'
 docker compose up -d --no-build --force-recreate
 wait_ready
 sign_in

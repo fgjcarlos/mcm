@@ -27,8 +27,8 @@ grep -Fq -- '-e MCM_MOSQUITTO_USERNAME -e MCM_MOSQUITTO_PASSWORD' "$LISTENER_SCR
     || fail 'Python containers do not receive broker credentials through environment variables'
 grep -Fq 'protocols: ["websockets"]' "$LISTENER_SCRIPT" \
     || fail 'WS listener does not use the backend websockets protocol vocabulary'
-grep -Fq 'docker run --rm --network mcm_default' "$LISTENER_SCRIPT" \
-    || fail 'WS round-trip is not run on mcm_default'
+grep -Fq 'docker run --rm --network "${COMPOSE_PROJECT_NAME}_default"' "$LISTENER_SCRIPT" \
+    || fail 'WS round-trip is not run on the stack network'
 grep -Fq 'python:3.12-slim' "$LISTENER_SCRIPT" \
     || fail 'WS round-trip does not use a Python-capable image'
 grep -Fq 'paho-mqtt==2.1.0' "$LISTENER_SCRIPT" \
@@ -79,9 +79,9 @@ listener_job="$(awk '/^  e2e-listeners:/{job=1} job{print}' "$WORKFLOW")"
 [[ "$listener_job" == *'name: mcm-dev-image'* ]] || fail 'listener job does not download the shared image artifact'
 [[ "$listener_job" == *'docker load -i /tmp/mcm-dev/mcm-dev.tar'* ]] || fail 'listener job does not load the shared image artifact'
 [[ "$listener_job" != *'docker build'* ]] || fail 'listener job rebuilds the dev image'
-[[ "$listener_job" == *'docker compose -f docker-compose.yml -p mcm'*'up --no-build -d'* ]] || fail 'listener stack does not use --no-build and project mcm'
+[[ "$listener_job" == *'use_e2e_stack listeners /tmp/docker-compose.e2e.yml'*'docker compose up --no-build -d'* ]] || fail 'listener stack does not use --no-build and the e2e project'
 [[ "$listener_job" == *'docker run --rm --entrypoint docker mcm:dev compose version'* ]] || fail 'isolated Compose plugin preflight is missing'
-pass 'listener job reuses the image artifact and uses project mcm without rebuilding'
+pass 'listener job reuses the image artifact and uses the e2e project without rebuilding'
 
 # Extract the actual override heredoc and require the minimal standalone model.
 awk '

@@ -316,3 +316,46 @@ func TestSavedCertificateMatchesTheParsedMaterial(t *testing.T) {
 		t.Fatalf("parse stored DER: %v", err)
 	}
 }
+
+// TestSaveRevisionServesTheChain pins issue #456: Mosquitto only sends the
+// certificates of its certfile, so a client that trusts the root alone needs
+// the intermediates there.
+func TestSaveRevisionServesTheChain(t *testing.T) {
+	caOpts := defaultOptions()
+	caOpts.commonName = "mcm-root"
+	caOpts.isCA = true
+	caOpts.certSign = true
+	caOpts.serverAuth = false
+	root, rootKey, rootPEM, _ := newSelfSigned(t, caOpts)
+	caOpts.commonName = "mcm-intermediate"
+	intermediate, intermediateKey, intermediatePEM, _ := newSigned(t, caOpts, root, rootKey)
+	leaf, _, leafPEM, leafKeyPEM := newSigned(t, defaultOptions(), intermediate, intermediateKey)
+
+	for name, serverPEM := range map[string]string{
+		"separate chain":            leafPEM,
+		"chain also in server cert": leafPEM + intermediatePEM,
+	} {
+		t.Run(name, func(t *testing.T) {
+			files, err := NewStore(t.TempDir()).SaveRevision("production", "rev-1", Input{
+				CACertPEM: rootPEM, ServerCertPEM: serverPEM, ServerKeyPEM: leafKeyPEM, ChainPEM: intermediatePEM,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(files.CertPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			served, err := ParseCertificatesPEM(string(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(served) != 2 || !served[0].Equal(leaf) || !served[1].Equal(intermediate) {
+				t.Fatalf("server.crt holds %d certificates, want the leaf followed by the intermediate", len(served))
+			}
+			if chain, err := os.ReadFile(files.ChainPath); err != nil || string(chain) != intermediatePEM {
+				t.Errorf("chain.crt = %q, %v; want the intermediate", chain, err)
+			}
+		})
+	}
+}
