@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { leverPrimary } from '../ui/styles'
@@ -480,5 +480,84 @@ describe('MQTTUsersPanel hierarchy and keyboard (#359)', () => {
     expect(await screen.findByRole('button', { name: 'Disabling…' })).toBeDisabled()
     finish?.(jsonResponse(userRow(1, 'sensor-01')))
     expect(await screen.findByRole('button', { name: 'Disable' })).toBeInTheDocument()
+  })
+})
+
+describe('MQTTUsersPanel onboarding target (S9)', () => {
+  const twoUsers: Record<string, RouteHandler> = { 'GET /api/v1/mqtt-users': pagedUsers([userRow(1, 'user-a'), userRow(2, 'user-b')]) }
+
+  async function setupFor(user: ReturnType<typeof userEvent.setup>, username: string) {
+    const row = (await screen.findByRole('cell', { name: username })).closest('tr')!
+    await user.click(within(row).getByRole('button', { name: 'Complete setup' }))
+  }
+
+  function onboarding() {
+    return within(screen.getByRole('region', { name: 'MQTT user onboarding' }))
+  }
+
+  it('moves the open wizard to the other user with a clean state', async () => {
+    const rules: Array<{ principal: string }> = []
+    vi.stubGlobal('fetch', installFetchMock({
+      ...twoUsers,
+      'POST /api/v1/acls': (init) => {
+        rules.push(JSON.parse(String(init?.body)))
+        return jsonResponse({}, { status: 201 })
+      },
+      'POST /api/v1/deployments/preview': () => jsonResponse({ revision_id: 'rev-a', acl_diff: '+user user-a', passwd_diff: '', has_changes: true }),
+    }))
+    const user = userEvent.setup()
+    render(<MQTTUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+
+    await setupFor(user, 'user-a')
+    await user.type(onboarding().getByLabelText(/Topic filter/), 'a/#')
+    await user.click(onboarding().getByRole('button', { name: 'Save access rule' }))
+    await user.click(await screen.findByRole('button', { name: 'Preview changes' }))
+    await screen.findByText('ACL diff')
+    await setupFor(user, 'user-b')
+
+    expect(screen.queryByText('ACL diff')).not.toBeInTheDocument()
+    expect(onboarding().getByLabelText(/Topic filter/)).toHaveValue('')
+    await user.type(onboarding().getByLabelText(/Topic filter/), 'b/#')
+    await user.click(onboarding().getByRole('button', { name: 'Save access rule' }))
+    await waitFor(() => expect(rules.map((rule) => rule.principal)).toEqual(['user-a', 'user-b']))
+  })
+
+  it('ignores a create response that arrives after moving to another user', async () => {
+    let resolveCreate: (response: Response) => void = () => {}
+    vi.stubGlobal('fetch', installFetchMock({
+      ...twoUsers,
+      'POST /api/v1/mqtt-users': () => new Promise<Response>((resolve) => { resolveCreate = resolve }),
+    }))
+    const user = userEvent.setup()
+    render(<MQTTUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+
+    await user.click(await screen.findByRole('button', { name: 'Add User' }))
+    await user.type(onboarding().getByLabelText(/Username/), 'user-c')
+    await user.click(onboarding().getByRole('button', { name: 'Create user' }))
+    await setupFor(user, 'user-b')
+    await user.type(onboarding().getByLabelText(/Topic filter/), 'b/#')
+    await act(async () => { resolveCreate(jsonResponse({ id: 3, username: 'user-c', password: 'secret-c' }, { status: 201 })) })
+    await setupFor(user, 'user-b')
+
+    expect(screen.queryByText('secret-c')).not.toBeInTheDocument()
+    expect(onboarding().getByText('user-b')).toBeInTheDocument()
+    expect(onboarding().getByLabelText(/Topic filter/)).toHaveValue('b/#')
+  })
+
+  it('keeps the once-only password when completing the setup of the user just created', async () => {
+    vi.stubGlobal('fetch', installFetchMock({
+      'GET /api/v1/mqtt-users': pagedUsers([userRow(1, 'user-a')]),
+      'POST /api/v1/mqtt-users': () => jsonResponse({ id: 1, username: 'user-a', password: 'secret-a' }, { status: 201 }),
+    }))
+    const user = userEvent.setup()
+    render(<MQTTUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+
+    await user.click(await screen.findByRole('button', { name: 'Add User' }))
+    await user.type(onboarding().getByLabelText(/Username/), 'user-a')
+    await user.click(onboarding().getByRole('button', { name: 'Create user' }))
+    await screen.findByText('secret-a')
+    await setupFor(user, 'user-a')
+
+    expect(screen.getByText('secret-a')).toBeInTheDocument()
   })
 })
