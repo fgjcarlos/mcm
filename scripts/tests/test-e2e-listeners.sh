@@ -136,6 +136,7 @@ awk '
 pass() { printf 'PASS: step %s: %s\n' "$1" "$2"; }
 skip() { printf 'SKIP: %s\n' "$1"; }
 export MCM_MOSQUITTO_USERNAME=admin MCM_MOSQUITTO_PASSWORD=test-password
+export COMPOSE_PROJECT_NAME=mcm-e2e-listeners
 source "$TMP_DIR/probe-functions.sh"
 
 command -v nc >/dev/null 2>&1 || { printf 'FAIL: nc is required for the offline TCP fixture\n' >&2; exit 1; }
@@ -157,7 +158,7 @@ PY
 cat > "$TMP_DIR/docker" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "$*" == *'--network mcm_default eclipse-mosquitto:2.0 mosquitto_pub -h mcm-mosquitto'* ]] || exit 125
+[[ "$*" == *'--network mcm-e2e-listeners_default eclipse-mosquitto:2.0 mosquitto_pub -h mcm-e2e-listeners-mosquitto'* ]] || exit 125
 [[ "$*" == *"-p $MCM_E2E_LISTENER_PORT"* ]] || exit 125
 nc -z 127.0.0.1 "$FAKE_LISTENER_PORT"
 SH

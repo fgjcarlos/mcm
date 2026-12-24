@@ -10,9 +10,11 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib-docker-host-gid.sh
 source "${REPO_ROOT}/scripts/lib-docker-host-gid.sh"
 export_docker_host_gid
+source "${REPO_ROOT}/scripts/lib-e2e-stack.sh"
+use_e2e_stack quickstart
 
 COMPOSE="docker compose"
-PORT="${MCM_PORT:-8080}"
+PORT="$MCM_PORT"
 BASE_URL="http://localhost:${PORT}"
 HEALTH_URL="${BASE_URL}/healthz"
 LIVE_URL="${BASE_URL}/livez"

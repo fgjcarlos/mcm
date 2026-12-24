@@ -49,6 +49,12 @@ task test
 
 `task test` runs the backend and frontend suites; `task build` builds the application image. Build the frontend explicitly before standalone Go builds to supply embedded assets. If you use `go test`, `go build`, or `go run` directly, run `npm --prefix frontend run build` first.
 
+### End-to-end scripts
+
+`scripts/e2e-*.sh` and `scripts/quickstart-smoke.sh` need Docker and the `mcm:dev` image. Each one runs in its own Compose project (`mcm-e2e-<name>`, API on `127.0.0.1:18080`) and can be run beside the development stack, one at a time.
+
+`e2e-broker-settings.sh`, `e2e-broker-tls.sh` and `e2e-listeners.sh` drive a stack that is already up. Start it with the same name (`source scripts/lib-e2e-stack.sh; use_e2e_stack broker-settings; docker compose up -d`) and pass `MCM_AUTH_TOKEN`; the matching job in `.github/workflows/ci.yml` shows each full setup.
+
 ### Nightly fuzzing
 
 The `.github/workflows/fuzz.yml` workflow runs nightly at 02:00 UTC (and on manual dispatch) against the ACL and JSON Schema validators in `internal/acl/` and `internal/schema/`. Locally you can reproduce a single target with `go test -run '^$' -fuzz='^FuzzValidateTopicFilter$' -fuzztime=10s ./internal/acl/` (the `-fuzz` flag rejects multiple packages and multiple targets in one process, so fuzz each target in its own invocation). The targets are crash-detection only — they do not assert correctness on every generated input. Seed corpora live in `internal/<pkg>/testdata/fuzz/<FuzzName>/`; Go fuzzing is incompatible with `-race`, so the harness files use a `//go:build !race` guard and the workflow deliberately omits the race flag.

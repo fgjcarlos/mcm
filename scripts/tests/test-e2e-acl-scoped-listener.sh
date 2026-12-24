@@ -56,8 +56,14 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${REPO_ROOT}/scripts/lib-docker-host-gid.sh"
 export_docker_host_gid
 source "${REPO_ROOT}/scripts/lib-e2e-admin.sh"
+source "${REPO_ROOT}/scripts/lib-e2e-stack.sh"
 
-PORT="${MCM_PORT:-8080}"
+# The Compose override: it declares the listener ports and MCM reads it to
+# discover the ports of the broker. The e2e overlay replaces what is published.
+OVERRIDE_FILE="${E2E_ACL_SCOPE_OVERRIDE:-/tmp/docker-compose.acl-scope.yml}"
+use_e2e_stack acl-scoped "$OVERRIDE_FILE"
+
+PORT="$MCM_PORT"
 HOST_URL="http://localhost:${PORT}"
 
 HEALTH_URL="${HOST_URL}/healthz"
@@ -86,13 +92,7 @@ E2E_USER="${E2E_ACL_SCOPE_USER:-e2e-scoped-user}"
 GLOBAL_TOPIC="${E2E_ACL_SCOPE_GLOBAL_TOPIC:-e2e/scope/global}"
 SCOPED_TOPIC="${E2E_ACL_SCOPE_TOPIC:-e2e/scope/scoped}"
 
-# The Compose override: the listener port is published and MCM reads the
-# override to discover the ports of the broker.
-OVERRIDE_FILE="${E2E_ACL_SCOPE_OVERRIDE:-/tmp/docker-compose.acl-scope.yml}"
-
-# The Compose project name is "mcm": MCM restarts the broker through the
-# same project, so the stack has to run under it.
-COMPOSE=(docker compose -f docker-compose.yml -f "$OVERRIDE_FILE" -p mcm)
+COMPOSE=(docker compose)
 
 GREEN='\033[0;32m'
 RED='\033[0;31m'
@@ -157,6 +157,8 @@ services:
     volumes:
       - ${OVERRIDE_FILE}:${OVERRIDE_FILE}:ro
 EOF
+# MCM runs under another UID and reads it even when the umask here is 077.
+chmod 644 "$OVERRIDE_FILE"
 
 # MCM manages the broker configuration in this scenario: the listener
 # writer splices the listener blocks into the shared mosquitto.conf, which

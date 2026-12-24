@@ -7,7 +7,15 @@ import (
 	"testing"
 )
 
-func TestDockerComposeRestartRunner_DefaultProject(t *testing.T) {
+func TestDockerComposeRestartRunner_Project(t *testing.T) {
+	for env, project := range map[string]string{"": "mcm", "mcm-e2e-x": "mcm-e2e-x"} {
+		t.Setenv("COMPOSE_PROJECT_NAME", env)
+		testRestartProject(t, project)
+	}
+}
+
+func testRestartProject(t *testing.T, project string) {
+	t.Helper()
 	var got []string
 	runner := DockerComposeRestartRunner{
 		ComposePath: "compose.yaml",
@@ -20,7 +28,7 @@ func TestDockerComposeRestartRunner_DefaultProject(t *testing.T) {
 	if err := runner.Restart(context.Background(), ""); err != nil {
 		t.Fatalf("Restart() error = %v", err)
 	}
-	want := []string{"docker", "compose", "-f", "compose.yaml", "-p", "mcm", "restart", "mosquitto"}
+	want := []string{"docker", "compose", "-f", "compose.yaml", "-p", project, "restart", "mosquitto"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("argv = %v, want %v", got, want)
 	}

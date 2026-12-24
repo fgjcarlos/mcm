@@ -26,12 +26,14 @@ readonly YELLOW='\033[0;33m'
 readonly RESET='\033[0m'
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MCM_BASE_URL="${MCM_BASE_URL:-http://127.0.0.1:8080}"
+source "${REPO_ROOT}/scripts/lib-e2e-stack.sh"
+use_e2e_stack broker-tls
+MCM_BASE_URL="${MCM_BASE_URL:-http://127.0.0.1:${MCM_PORT}}"
 MCM_E2E_TLS_PORT="${MCM_E2E_TLS_PORT:-8883}"
 MCM_E2E_MTLS_PORT="${MCM_E2E_MTLS_PORT:-8884}"
 MCM_E2E_CERT_PROFILE="${MCM_E2E_CERT_PROFILE:-e2e}"
-MCM_E2E_BROKER_HOST="${MCM_E2E_BROKER_HOST:-mcm-mosquitto}"
-MCM_E2E_NETWORK="${MCM_E2E_NETWORK:-mcm_default}"
+MCM_E2E_BROKER_HOST="${MCM_E2E_BROKER_HOST:-${COMPOSE_PROJECT_NAME}-mosquitto}"
+MCM_E2E_NETWORK="${MCM_E2E_NETWORK:-${COMPOSE_PROJECT_NAME}_default}"
 MCM_MOSQUITTO_USERNAME="${MCM_MOSQUITTO_USERNAME:-admin}"
 MCM_MOSQUITTO_PASSWORD="${MCM_MOSQUITTO_PASSWORD:-mcm-dev-broker-password}"
 export MCM_MOSQUITTO_USERNAME MCM_MOSQUITTO_PASSWORD
@@ -687,7 +689,8 @@ fi
 assert_no_key_material 'the expiring upload response' "$EXPIRING_RESPONSE"
 pass 'report the expiry of a short-lived certificate'
 
-MCM_CONTAINER="$(docker ps --filter 'label=com.docker.compose.service=mcm' --format '{{.Names}}' | head -1)"
+MCM_CONTAINER="$(docker ps --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" \
+    --filter 'label=com.docker.compose.service=mcm' --format '{{.Names}}' | head -1)"
 if [[ -z "$MCM_CONTAINER" ]]; then
     skip 'the MCM container is not running; the log check was skipped'
 else

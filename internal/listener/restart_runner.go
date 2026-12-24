@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -42,6 +43,9 @@ func (r DockerComposeRestartRunner) Restart(ctx context.Context, target string) 
 		return ErrListenerRestartConfigMissing
 	}
 	project := strings.TrimSpace(r.ProjectName)
+	if project == "" {
+		project = strings.TrimSpace(os.Getenv("COMPOSE_PROJECT_NAME"))
+	}
 	if project == "" {
 		project = "mcm"
 	}
