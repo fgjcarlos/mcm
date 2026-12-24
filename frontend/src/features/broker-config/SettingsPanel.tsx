@@ -123,6 +123,7 @@ export default function SettingsPanel({
     useSettings({ token, onLogout, onMFARejected: mfa.clear })
   const [draft, setDraft] = useState<Draft | undefined>()
   const [confirmRestart, setConfirmRestart] = useState(false)
+  const [previewedDocument, setPreviewedDocument] = useState('')
   const [appliedRequiresRestart, setAppliedRequiresRestart] = useState(false)
   const appliedNotice = applyNotice(applyResult?.status, appliedRequiresRestart)
   const appliedLamp = deploymentLamp(applyResult?.status)
@@ -138,6 +139,8 @@ export default function SettingsPanel({
     const base = draftFromDocument(settings?.document)
     return JSON.stringify(buildDocument(current, fields)) !== JSON.stringify(buildDocument(base, fields))
   }, [current, fields, settings])
+  // A revision only applies while the form still holds the document it was built from.
+  const isPreviewCurrent = previewedDocument === JSON.stringify(buildDocument(current, fields))
 
   const updateOccurrence = (directive: string, index: number, values: string[]) => {
     setDraft((state) => {
@@ -185,11 +188,13 @@ export default function SettingsPanel({
   const handlePreview = () => {
     setConfirmRestart(false)
     setAppliedRequiresRestart(false)
-    void requestPreview(buildDocument(current, fields))
+    const document = buildDocument(current, fields)
+    setPreviewedDocument(JSON.stringify(document))
+    void requestPreview(document)
   }
 
   const handleApply = async () => {
-    if (!preview?.revision_id) return
+    if (!preview?.revision_id || !isPreviewCurrent) return
     const requiresRestart = preview.requires_restart === true
     setAppliedRequiresRestart(requiresRestart)
     const ok = await apply({
@@ -397,6 +402,12 @@ export default function SettingsPanel({
             <p className={`mt-4 ${fieldHint}`}>The broker picks this up on the next reload.</p>
           )}
 
+          {!isPreviewCurrent ? (
+            <p role="status" className="mt-4 text-xs text-lamp">
+              The form changed after this preview. Preview the changes again to apply.
+            </p>
+          ) : null}
+
           {isAdmin ? <div className="mt-5"><RecentMFAConfirmation state={mfa} /></div> : null}
 
           <div className="mt-5 flex flex-wrap items-center gap-3">
@@ -415,7 +426,7 @@ export default function SettingsPanel({
             <button
               type="button"
               onClick={() => { void handleApply() }}
-              disabled={!isAdmin || !mfa.proof || isApplying || (preview.requires_restart && !confirmRestart)}
+              disabled={!isAdmin || !mfa.proof || isApplying || !isPreviewCurrent || (preview.requires_restart && !confirmRestart)}
               title={!isAdmin ? 'Requires admin role' : undefined}
               className={leverPrimary}
             >
