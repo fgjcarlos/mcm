@@ -162,7 +162,7 @@ func TestRenderScopedRuleGoesToTheListenerFile(t *testing.T) {
 		{Scope: acl.ScopeListener, ListenerID: "tls", Principal: "bob", TopicFilter: "tls/#", Permission: acl.PermissionRead},
 	})
 
-	rendered, err := svc.renderConfig(context.Background())
+	rendered, err := svc.renderConfig(context.Background(), "")
 	if err != nil {
 		t.Fatalf("renderConfig() error = %v", err)
 	}

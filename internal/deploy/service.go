@@ -565,7 +565,7 @@ type ACLFileRender struct {
 // render is the four-value view of renderConfig: the adopted ACL source and
 // the composition warnings of the render live on renderConfig.
 func (s *Service) render(ctx context.Context) (aclBody, passwdBody string, orphanRules []storage.ACLRuleRow, err error) {
-	rendered, err := s.renderConfig(ctx)
+	rendered, err := s.renderConfig(ctx, "")
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -578,7 +578,11 @@ func (s *Service) render(ctx context.Context) (aclBody, passwdBody string, orpha
 // managed-only renderer output. With an adopted source the managed rules are
 // composed into the source document, so the content MCM does not model
 // (comments, blank lines, unrecognised directives) survives the deploy.
-func (s *Service) renderConfig(ctx context.Context) (renderedConfig, error) {
+//
+// previewedPasswd is the passwd body of the revision an apply validates, empty
+// for a preview. A new service password gets a random salt, so the apply has to
+// reuse the hash its preview generated to reproduce the same body.
+func (s *Service) renderConfig(ctx context.Context, previewedPasswd string) (renderedConfig, error) {
 	rules, err := s.aclStore.ListRules(ctx)
 	if err != nil {
 		return renderedConfig{}, fmt.Errorf("list acl rules: %w", err)
@@ -624,9 +628,9 @@ func (s *Service) renderConfig(ctx context.Context) (renderedConfig, error) {
 	if err != nil {
 		return renderedConfig{}, fmt.Errorf("validate current passwd file: %w", err)
 	}
-	existingHashByUser := make(map[string]string, len(existingEntries))
-	for _, e := range existingEntries {
-		existingHashByUser[e.Username] = e.Hash
+	previewedEntries, err := mosquitto.ParsePasswdFile(previewedPasswd)
+	if err != nil {
+		return renderedConfig{}, fmt.Errorf("validate previewed passwd file: %w", err)
 	}
 
 	// Orphan rules are surfaced in the preview but excluded from the rendered
@@ -752,12 +756,17 @@ func (s *Service) renderConfig(ctx context.Context) (renderedConfig, error) {
 	// idempotent applies; only the first render (or a password change
 	// in the MCM_MOSQUITTO_PASSWORD env var) produces a new hash.
 	if s.mosquittoCfg.Username != "" && s.mosquittoCfg.Password != "" {
-		hash := existingHashByUser[s.mosquittoCfg.Username]
-		matchesConfiguredPassword := false
-		if hash != "" {
-			matchesConfiguredPassword, _ = mosquitto.VerifyPassword(hash, s.mosquittoCfg.Password)
+		hash := ""
+		for _, e := range append(existingEntries, previewedEntries...) {
+			if e.Username != s.mosquittoCfg.Username {
+				continue
+			}
+			if ok, _ := mosquitto.VerifyPassword(e.Hash, s.mosquittoCfg.Password); ok {
+				hash = e.Hash
+				break
+			}
 		}
-		if !matchesConfiguredPassword {
+		if hash == "" {
 			var hashErr error
 			hash, hashErr = mosquitto.HashPassword(s.mosquittoCfg.Password, mosquitto.DefaultIterations)
 			if hashErr != nil {
@@ -1194,7 +1203,7 @@ func (s *Service) Preview(ctx context.Context, actor string) (PreviewResult, err
 }
 
 func (s *Service) previewLocked(ctx context.Context, actor string) (PreviewResult, error) {
-	rendered, err := s.renderConfig(ctx)
+	rendered, err := s.renderConfig(ctx, "")
 	if err != nil {
 		return PreviewResult{}, fmt.Errorf("render config: %w", err)
 	}
@@ -1454,7 +1463,7 @@ func (s *Service) applyRevision(ctx context.Context, actor, revisionID string) (
 	if contentHash(aclSnapshot) != revision.BaseACLHash || contentHash(passwdSnapshot) != revision.BasePasswdHash {
 		return storage.Deployment{}, ErrRevisionMismatch
 	}
-	currentRendered, err := s.renderConfig(ctx)
+	currentRendered, err := s.renderConfig(ctx, revision.PasswdRendered)
 	if err != nil {
 		return storage.Deployment{}, fmt.Errorf("validate rendered revision: %w", err)
 	}

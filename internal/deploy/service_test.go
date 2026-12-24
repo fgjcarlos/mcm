@@ -1898,3 +1898,53 @@ func TestList_FiltersAndPages(t *testing.T) {
 		}
 	}
 }
+
+// TestApply_ServiceUserPasswordChange pins issue #452: when only
+// MCM_MOSQUITTO_PASSWORD changes, the apply must accept the hash its own
+// preview generated instead of salting another one and refusing it.
+func TestApply_ServiceUserPasswordChange(t *testing.T) {
+	t.Parallel()
+
+	deployCfg, aclPath, passwdPath := enabledDeployCfg(t)
+	oldHash, err := mosquitto.HashPassword("old-password", mosquitto.DefaultIterations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, aclPath, "")
+	writeFile(t, passwdPath, "svc-admin:"+oldHash+"\n")
+
+	applier := &fakeApplier{}
+	svc := newTestService(applier, &fakeACLStore{}, &fakeMQTTUserLister{}, newFakeDeploymentStore(),
+		diagnostics.VerifierFunc(okVerifier), &fakePasswordLookup{}, deployCfg)
+	svc.mosquittoCfg.Username = "svc-admin"
+	svc.mosquittoCfg.Password = "new-password"
+
+	// The ACL already matches, so the password is the only change.
+	aclBody, _, _, err := svc.render(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, aclPath, aclBody)
+
+	preview, err := svc.Preview(context.Background(), "operator")
+	if err != nil {
+		t.Fatalf("Preview returned error: %v", err)
+	}
+	if !preview.HasChanges {
+		t.Error("HasChanges = false, want true: the operator could not apply the new password")
+	}
+	deployment, err := svc.Apply(context.Background(), "operator", preview.RevisionID)
+	if err != nil {
+		t.Fatalf("Apply returned error: %v", err)
+	}
+	if deployment.Status != "active_verified" {
+		t.Errorf("status = %q, want active_verified", deployment.Status)
+	}
+	entries, err := mosquitto.ParsePasswdFile(applier.callAt(0).passwdBody)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("applied passwd entries = %v, error = %v; want one entry", entries, err)
+	}
+	if ok, _ := mosquitto.VerifyPassword(entries[0].Hash, "new-password"); !ok {
+		t.Error("the applied hash does not match the configured password")
+	}
+}
