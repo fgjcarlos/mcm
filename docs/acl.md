@@ -103,7 +103,7 @@ uses for the broker-wide file — so the file of a listener always sits next
 to it. A file MCM does not manage (an operator-provided path) keeps the
 value it was given, and creating or deleting rules never changes it. MCM
 recognizes its own files by their name, `acl.<listener id>`, so an operator
-file needs a different one.
+file needs a different one, other than the name of the broker-wide file.
 
 ### Activating a listener scope
 

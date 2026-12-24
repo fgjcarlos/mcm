@@ -59,11 +59,15 @@ func (s *aclScopeSync) Sync(ctx context.Context) error {
 	}
 	for _, spec := range specs {
 		declared := strings.TrimSpace(spec.Options["acl_file"])
-		if declared != "" && filepath.Base(declared) != mosquitto.ListenerACLFileName(spec.ID) {
+		_, owns := scoped[spec.ID]
+		// The broker-wide file is also MCM's: it stands for "no file of its
+		// own", so a listener that gains scoped rules moves to its own file.
+		inherits := owns && filepath.Base(declared) == filepath.Base(s.aclPath)
+		if declared != "" && !inherits && filepath.Base(declared) != mosquitto.ListenerACLFileName(spec.ID) {
 			continue
 		}
 		want := ""
-		if _, owns := scoped[spec.ID]; owns {
+		if owns {
 			want = mosquitto.ListenerACLPath(s.aclPath, spec.ID)
 		}
 		if declared == want {

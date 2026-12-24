@@ -26,10 +26,14 @@ func TestSyncKeepsTheOperatorACLFile(t *testing.T) {
 		row("operator-scoped", 1884, "/etc/mosquitto/other.acl"),
 		row("retired", 1885, mosquitto.ListenerACLPath(aclPath, "retired")),
 		row("scoped", 1886, ""),
+		// MCM writes the broker-wide file into the listeners without their
+		// own, and reads it back when it imports them from mosquitto.conf.
+		row("global", 1887, "/mosquitto/config/acl"),
+		row("global-scoped", 1888, "/mosquitto/config/acl"),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, listenerID := range []string{"operator-scoped", "scoped"} {
+	for _, listenerID := range []string{"operator-scoped", "scoped", "global-scoped"} {
 		if _, err := store.ACLStore().CreateRule(t.Context(), acl.Rule{
 			Principal: "alice", TopicFilter: "sensors/#", Permission: acl.PermissionRead,
 			Scope: acl.ScopeListener, ListenerID: listenerID,
@@ -52,6 +56,8 @@ func TestSyncKeepsTheOperatorACLFile(t *testing.T) {
 		"operator-scoped": "/etc/mosquitto/other.acl",
 		"retired":         "",
 		"scoped":          mosquitto.ListenerACLPath(aclPath, "scoped"),
+		"global":          "/mosquitto/config/acl",
+		"global-scoped":   mosquitto.ListenerACLPath(aclPath, "global-scoped"),
 	}
 	if len(specs) != len(want) {
 		t.Fatalf("listeners = %d, want %d", len(specs), len(want))
