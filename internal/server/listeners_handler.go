@@ -102,6 +102,8 @@ func (a *listenerAPI) handleApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, errorResponse{Error: "listener preview expired; request another preview"})
 	case errors.Is(err, listener.ErrListenerPreviewConsumed):
 		writeJSON(w, http.StatusConflict, errorResponse{Error: "listener preview was already applied"})
+	case errors.Is(err, listener.ErrListenerPreviewStale):
+		writeJSON(w, http.StatusConflict, errorResponse{Error: "mosquitto.conf changed after the preview; request another preview"})
 	case errors.Is(err, listener.ErrListenerRestartNotConfirmed):
 		writeJSON(w, http.StatusConflict, errorResponse{Error: "listener restart confirmation is required"})
 	case errors.Is(err, listener.ErrListenerComposeUnmapped):

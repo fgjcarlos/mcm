@@ -1,6 +1,7 @@
 package listener
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -36,6 +37,9 @@ var (
 	ErrListenerPreviewExpired = errors.New("listener preview expired")
 	// ErrListenerPreviewConsumed is returned when a listener preview was already applied.
 	ErrListenerPreviewConsumed = errors.New("listener preview consumed")
+	// ErrListenerPreviewStale is returned when mosquitto.conf changed after the
+	// preview, so an apply would overwrite a change nobody reviewed.
+	ErrListenerPreviewStale = errors.New("mosquitto.conf changed after the listener preview")
 	// ErrListenerRestartNotConfirmed is returned when a restart-required preview lacks confirmation.
 	ErrListenerRestartNotConfirmed = errors.New("listener restart not confirmed")
 	// ErrListenerComposeUnmapped is returned when a requested listener port is not published by Compose.
@@ -175,8 +179,11 @@ func WithListenerCatalog(cat *catalog.Catalog) ListenerServiceOption {
 }
 
 type previewEntry struct {
-	result   ListenerPreviewResult
-	rows     []storage.ListenerSpecRow
+	result ListenerPreviewResult
+	rows   []storage.ListenerSpecRow
+	// conf is the mosquitto.conf the preview was generated from. The base
+	// hash of the result covers the stored listeners, not the file.
+	conf     []byte
 	consumed bool
 	expires  time.Time
 }
@@ -261,6 +268,13 @@ func (s *ListenerService) Preview(ctx context.Context, desired []listeners.Liste
 	if s.store == nil {
 		return ListenerPreviewResult{}, errors.New("listener repository is required")
 	}
+	var baseConf []byte
+	if s.confWriter != nil {
+		var err error
+		if baseConf, err = s.confWriter.Snapshot(); err != nil {
+			return ListenerPreviewResult{}, fmt.Errorf("read mosquitto.conf: %w", err)
+		}
+	}
 	currentRows, notEditable, err := s.currentRows(ctx)
 	if err != nil {
 		return ListenerPreviewResult{}, fmt.Errorf("list listener specs: %w", err)
@@ -343,7 +357,7 @@ func (s *ListenerService) Preview(ctx context.Context, desired []listeners.Liste
 	rows := listenerRows(normalized)
 	s.mu.Lock()
 	s.gcPreviewsLocked(now)
-	s.previews[revisionID] = previewEntry{result: result, rows: rows, expires: now.Add(ListenerPreviewTTL)}
+	s.previews[revisionID] = previewEntry{result: result, rows: rows, conf: baseConf, expires: now.Add(ListenerPreviewTTL)}
 	s.mu.Unlock()
 	if len(result.ComposeStatus.UnmappedPorts) > 0 && !opts.Confirm {
 		return result, ErrListenerComposeUnmapped
@@ -357,7 +371,8 @@ func (s *ListenerService) Preview(ctx context.Context, desired []listeners.Liste
 // when MCM cannot write mosquitto.conf or cannot restart the broker. Otherwise
 // the contract is split into three ordered steps:
 //
-//  1. Snapshot the current mosquitto.conf bytes BEFORE writing anything.
+//  1. Snapshot the current mosquitto.conf bytes BEFORE writing anything, and
+//     refuse with ErrListenerPreviewStale when they changed after the preview.
 //  2. Splice the rendered listener directives into mosquitto.conf via
 //     the writer. If this fails, the broker is untouched and SQLite is
 //     untouched — the apply is rejected with the writer error wrapped in
@@ -421,6 +436,9 @@ func (s *ListenerService) Apply(ctx context.Context, revisionID string, confirm 
 	snapshot, err := s.confWriter.Snapshot()
 	if err != nil {
 		return fmt.Errorf("%w: snapshot mosquitto.conf: %v", ErrListenerRestartFailed, err)
+	}
+	if !bytes.Equal(snapshot, entry.conf) {
+		return ErrListenerPreviewStale
 	}
 	if writeErr := s.confWriter.Write(specs); writeErr != nil {
 		if restoreErr := s.confWriter.Restore(snapshot); restoreErr != nil {

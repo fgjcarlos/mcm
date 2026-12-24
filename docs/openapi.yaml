@@ -1251,8 +1251,9 @@ paths:
         configuration, restarts the broker and persists the new specs on
         success. Returns 503, changing nothing, when this deployment gives MCM
         no way to write the configuration or restart the broker, and 409 on
-        immutable-revision errors, on `confirm` rejection when a restart is
-        required, or while another apply is in flight.
+        immutable-revision errors, when `mosquitto.conf` changed after the
+        preview, on `confirm` rejection when a restart is required, or while
+        another apply is in flight.
       parameters:
         - { $ref: "#/components/parameters/RecentMFA" }
       requestBody:
@@ -1274,7 +1275,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "409":
-          description: Preview revision expired, consumed, confirmation required, or another apply is in flight.
+          description: Preview revision expired, consumed or older than mosquitto.conf, confirmation required, or another apply is in flight.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

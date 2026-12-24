@@ -280,6 +280,7 @@ func TestHandleListenerApply_ErrorMapping(t *testing.T) {
 		{name: "missing preview", err: listener.ErrListenerPreviewNotFound, want: http.StatusNotFound},
 		{name: "expired preview", err: listener.ErrListenerPreviewExpired, want: http.StatusConflict},
 		{name: "consumed preview", err: listener.ErrListenerPreviewConsumed, want: http.StatusConflict},
+		{name: "stale preview", err: listener.ErrListenerPreviewStale, want: http.StatusConflict},
 		{name: "confirmation required", err: listener.ErrListenerRestartNotConfirmed, want: http.StatusConflict},
 		{name: "unmapped compose port", err: listener.ErrListenerComposeUnmapped, want: http.StatusConflict},
 		{name: "restart failed", err: errors.Join(listener.ErrListenerRestartFailed, errors.New("docker unavailable")), want: http.StatusBadGateway},
