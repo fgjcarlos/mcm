@@ -539,9 +539,48 @@ describe('MQTTUsersPanel onboarding target (S9)', () => {
     await act(async () => { resolveCreate(jsonResponse({ id: 3, username: 'user-c', password: 'secret-c' }, { status: 201 })) })
     await setupFor(user, 'user-b')
 
-    expect(screen.queryByText('secret-c')).not.toBeInTheDocument()
+    expect(onboarding().queryByText('secret-c')).not.toBeInTheDocument()
+    expect(screen.getByText('secret-c')).toBeInTheDocument()
     expect(onboarding().getByText('user-b')).toBeInTheDocument()
     expect(onboarding().getByLabelText(/Topic filter/)).toHaveValue('b/#')
+  })
+
+  it.each(['Add User', 'Complete setup'])('keeps the once-only password on screen after %s, until dismissed', async (action) => {
+    vi.stubGlobal('fetch', installFetchMock({
+      ...twoUsers,
+      'POST /api/v1/mqtt-users': () => jsonResponse({ id: 3, username: 'user-c', password: 'secret-c' }, { status: 201 }),
+    }))
+    const user = userEvent.setup()
+    render(<MQTTUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+
+    await user.click(await screen.findByRole('button', { name: 'Add User' }))
+    await user.type(onboarding().getByLabelText(/Username/), 'user-c')
+    await user.click(onboarding().getByRole('button', { name: 'Create user' }))
+    await screen.findByText('secret-c')
+    if (action === 'Add User') await user.click(screen.getByRole('button', { name: action }))
+    else await setupFor(user, 'user-b')
+
+    expect(screen.getAllByText('secret-c')).toHaveLength(1)
+    expect(screen.getByText('Save the password of user-c')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByText('secret-c')).not.toBeInTheDocument()
+  })
+
+  it('does not bring back a password dismissed in the wizard', async () => {
+    vi.stubGlobal('fetch', installFetchMock({
+      ...twoUsers,
+      'POST /api/v1/mqtt-users': () => jsonResponse({ id: 3, username: 'user-c', password: 'secret-c' }, { status: 201 }),
+    }))
+    const user = userEvent.setup()
+    render(<MQTTUsersPanel token="tok" onLogout={() => {}} role="admin" />)
+
+    await user.click(await screen.findByRole('button', { name: 'Add User' }))
+    await user.type(onboarding().getByLabelText(/Username/), 'user-c')
+    await user.click(onboarding().getByRole('button', { name: 'Create user' }))
+    await user.click(await onboarding().findByRole('button', { name: 'Dismiss' }))
+    await setupFor(user, 'user-b')
+
+    expect(screen.queryByText('secret-c')).not.toBeInTheDocument()
   })
 
   it('keeps the once-only password when completing the setup of the user just created', async () => {
