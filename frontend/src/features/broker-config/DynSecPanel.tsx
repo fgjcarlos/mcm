@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { can } from '../auth/permissions'
 import { useDynSec } from './useDynSec'
 import { useRecentMFA } from '../mfa/useRecentMFA'
@@ -34,6 +34,19 @@ const emptyDocument: DynSecDocument = {
   anonymous_group: '',
 }
 
+type NameKind = 'client' | 'group' | 'role'
+
+// A name being typed. It reaches the document only once committed: renaming on
+// every keystroke would merge the references of any name typed through.
+type NameDraft = { kind: NameKind; index: number; text: string; rejected: boolean }
+
+type NameFieldProps = {
+  value: string
+  error: string
+  onType: (text: string) => void
+  onCommit: () => void
+}
+
 export default function DynSecPanel({
   token,
   onLogout,
@@ -48,6 +61,7 @@ export default function DynSecPanel({
     useDynSec({ token, onLogout, onMFARejected: mfa.clear })
   const [draft, setDraft] = useState<DynSecDocument | undefined>()
   const [previewedDocument, setPreviewedDocument] = useState<DynSecDocument | null>(null)
+  const [nameDrafts, setNameDrafts] = useState<Record<string, NameDraft>>({})
   const isAdmin = can(role, 'deploy.apply')
   // The preview endpoint requires an operator; the apply endpoint an admin.
   // The panel stays visible to an auditor, but the buttons that would be
@@ -61,10 +75,16 @@ export default function DynSecPanel({
   // this guard the operator could apply a plan that no longer matches
   // what they reviewed.
   const isPreviewCurrent = Boolean(preview?.plan_id) && JSON.stringify(previewedDocument) === JSON.stringify(document)
-  const applyEnabled = isAdmin && Boolean(mfa.proof) && !isApplying && isPreviewCurrent && preview?.has_changes !== false
+  const hasNameDrafts = Object.keys(nameDrafts).length > 0
+  const applyEnabled = isAdmin && Boolean(mfa.proof) && !isApplying && isPreviewCurrent && !hasNameDrafts && preview?.has_changes !== false
 
   const roleNames = document.roles.map((role) => role.rolename)
   const groupNames = document.groups.map((group) => group.groupname)
+  const names: Record<NameKind, string[]> = {
+    client: document.clients.map((client) => client.username),
+    group: groupNames,
+    role: roleNames,
+  }
   // Cards are paged; each row keeps its index in the document for the handlers.
   const clientPager = useClientPage(document.clients, { match: (client, query) => client.username.toLowerCase().includes(query) })
   const groupPager = useClientPage(document.groups, { match: (group, query) => group.groupname.toLowerCase().includes(query) })
@@ -72,6 +92,40 @@ export default function DynSecPanel({
 
   const mutate = (change: (doc: DynSecDocument) => DynSecDocument) => {
     setDraft((current) => change(current ?? base))
+  }
+
+  const nameError = (kind: NameKind, index: number, text: string) => {
+    if (!text.trim()) return 'A name is required.'
+    return names[kind].some((name, i) => i !== index && name === text) ? `Another ${kind} already uses this name.` : ''
+  }
+
+  // A valid name still being typed does not block Preview: leaving the field commits it first.
+  const blockedNames = Object.values(nameDrafts)
+    .filter((entry) => entry.rejected || nameError(entry.kind, entry.index, entry.text))
+    .map((entry) => `${entry.kind} ${entry.index + 1}`)
+
+  const nameField = (kind: NameKind, index: number, rename: (index: number, name: string) => void): NameFieldProps => {
+    const key = `${kind} ${index}`
+    const pending = nameDrafts[key]
+    const committed = names[kind][index]
+    const forget = () => setNameDrafts((drafts) => Object.fromEntries(Object.entries(drafts).filter(([other]) => other !== key)))
+    return {
+      value: pending?.text ?? committed,
+      error: pending ? nameError(kind, index, pending.text) || (pending.rejected ? 'Press Enter to keep this name.' : '') : '',
+      onType: (text) => {
+        if (text === committed) forget()
+        else setNameDrafts((drafts) => ({ ...drafts, [key]: { kind, index, text, rejected: false } }))
+      },
+      onCommit: () => {
+        if (!pending) return
+        if (nameError(kind, index, pending.text)) {
+          setNameDrafts((drafts) => ({ ...drafts, [key]: { ...pending, rejected: true } }))
+          return
+        }
+        rename(index, pending.text)
+        forget()
+      },
+    }
   }
 
   const updateClient = (index: number, changes: Partial<DynSecClient>) => {
@@ -99,7 +153,9 @@ export default function DynSecPanel({
     clientPager.showLast()
   }
 
+  // Drafts are tied to positions, so a removal drops them: the fields show the document again.
   const removeClient = (index: number) => {
+    setNameDrafts({})
     mutate((doc) => {
       const username = doc.clients[index]?.username ?? ''
       return {
@@ -123,7 +179,8 @@ export default function DynSecPanel({
         ...client,
         groups: client.groups.map((ref) => (ref.groupname === previous ? { ...ref, groupname } : ref)),
       }))
-      return { ...doc, groups, clients }
+      const anonymous_group = doc.anonymous_group === previous ? groupname : doc.anonymous_group
+      return { ...doc, groups, clients, anonymous_group }
     })
   }
 
@@ -136,6 +193,7 @@ export default function DynSecPanel({
   }
 
   const removeGroup = (index: number) => {
+    setNameDrafts({})
     mutate((doc) => {
       const groupname = doc.groups[index]?.groupname ?? ''
       return {
@@ -179,6 +237,7 @@ export default function DynSecPanel({
   }
 
   const removeRole = (index: number) => {
+    setNameDrafts({})
     mutate((doc) => {
       const rolename = doc.roles[index]?.rolename ?? ''
       return {
@@ -201,6 +260,7 @@ export default function DynSecPanel({
   }
 
   const handlePreview = () => {
+    if (hasNameDrafts) return
     void requestPreview(document).then(() => setPreviewedDocument(document))
   }
 
@@ -256,7 +316,7 @@ export default function DynSecPanel({
               <button
                 type="button"
                 onClick={handlePreview}
-                disabled={!canPreview || isLoading || isPreviewing || isApplying}
+                disabled={!canPreview || isLoading || isPreviewing || isApplying || blockedNames.length > 0}
                 title={!canPreview ? 'Requires operator role' : undefined}
                 className={leverSecondary}
               >
@@ -272,6 +332,9 @@ export default function DynSecPanel({
           </p>
         ) : null}
         <DraftState dirty={dirty} />
+        {blockedNames.length > 0 ? (
+          <p role="status" className="mt-1 text-xs text-danger-text">Fix the name of {blockedNames.join(', ')} to preview or apply.</p>
+        ) : null}
 
         {previewError ? (
           <div className={`mt-5 ${notice.failed}`} role="alert">
@@ -332,7 +395,7 @@ export default function DynSecPanel({
                     groupNames={groupNames}
                     disabled={isApplying || isPreviewing}
                     onChange={(changes) => updateClient(index, changes)}
-                    onRename={(username) => renameClient(index, username)}
+                    nameField={nameField('client', index, renameClient)}
                     onRemove={() => removeClient(index)}
                     onRolesChange={(roles) => updateClient(index, { roles })}
                     onGroupsChange={(groups) => updateClient(index, { groups })}
@@ -362,7 +425,7 @@ export default function DynSecPanel({
                     clientNames={document.clients.map((client) => client.username)}
                     disabled={isApplying || isPreviewing}
                     onChange={(changes) => updateGroup(index, changes)}
-                    onRename={(groupname) => renameGroup(index, groupname)}
+                    nameField={nameField('group', index, renameGroup)}
                     onRemove={() => removeGroup(index)}
                     onRolesChange={(roles) => updateGroup(index, { roles })}
                     onClientsChange={(clients) => updateGroup(index, { clients })}
@@ -390,7 +453,7 @@ export default function DynSecPanel({
                     index={index}
                     disabled={isApplying || isPreviewing}
                     onChange={(changes) => updateRole(index, changes)}
-                    onRename={(rolename) => renameRole(index, rolename)}
+                    nameField={nameField('role', index, renameRole)}
                     onRemove={() => removeRole(index)}
                     onACLsChange={(acls) => updateRole(index, { acls })}
                   />
@@ -635,8 +698,8 @@ function ClientCard({
   roleNames,
   groupNames,
   disabled,
+  nameField,
   onChange,
-  onRename,
   onRemove,
   onRolesChange,
   onGroupsChange,
@@ -647,7 +710,7 @@ function ClientCard({
   groupNames: string[]
   disabled: boolean
   onChange: (changes: Partial<DynSecClient>) => void
-  onRename: (username: string) => void
+  nameField: NameFieldProps
   onRemove: () => void
   onRolesChange: (roles: Array<{ rolename: string; priority: number }>) => void
   onGroupsChange: (groups: Array<{ groupname: string; priority: number }>) => void
@@ -673,16 +736,7 @@ function ClientCard({
       </div>
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <Field label="Username">
-          <input
-            aria-label={`Username ${label}`}
-            type="text"
-            disabled={disabled}
-            value={client.username}
-            onChange={(event) => onRename(event.target.value)}
-            className={`w-full font-mono ${input}`}
-          />
-        </Field>
+        <NameInput field={nameField} label="Username" ariaLabel={`Username ${label}`} disabled={disabled} />
         <Field label="Text name">
           <input
             aria-label={`Text name ${label}`}
@@ -765,8 +819,8 @@ function GroupCard({
   roleNames,
   clientNames,
   disabled,
+  nameField,
   onChange,
-  onRename,
   onRemove,
   onRolesChange,
   onClientsChange,
@@ -777,7 +831,7 @@ function GroupCard({
   clientNames: string[]
   disabled: boolean
   onChange: (changes: Partial<DynSecGroup>) => void
-  onRename: (groupname: string) => void
+  nameField: NameFieldProps
   onRemove: () => void
   onRolesChange: (roles: Array<{ rolename: string; priority: number }>) => void
   onClientsChange: (clients: Array<{ username: string; priority: number }>) => void
@@ -800,16 +854,7 @@ function GroupCard({
       </div>
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <Field label="Name">
-          <input
-            aria-label={`Name ${label}`}
-            type="text"
-            disabled={disabled}
-            value={group.groupname}
-            onChange={(event) => onRename(event.target.value)}
-            className={`w-full font-mono ${input}`}
-          />
-        </Field>
+        <NameInput field={nameField} label="Name" ariaLabel={`Name ${label}`} disabled={disabled} />
         <Field label="Text name">
           <input
             aria-label={`Text name ${label}`}
@@ -857,8 +902,8 @@ function RoleCard({
   role,
   index,
   disabled,
+  nameField,
   onChange,
-  onRename,
   onRemove,
   onACLsChange,
 }: {
@@ -866,7 +911,7 @@ function RoleCard({
   index: number
   disabled: boolean
   onChange: (changes: Partial<DynSecRole>) => void
-  onRename: (rolename: string) => void
+  nameField: NameFieldProps
   onRemove: () => void
   onACLsChange: (acls: DynSecACL[]) => void
 }) {
@@ -888,16 +933,7 @@ function RoleCard({
       </div>
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <Field label="Name">
-          <input
-            aria-label={`Name ${label}`}
-            type="text"
-            disabled={disabled}
-            value={role.rolename}
-            onChange={(event) => onRename(event.target.value)}
-            className={`w-full font-mono ${input}`}
-          />
-        </Field>
+        <NameInput field={nameField} label="Name" ariaLabel={`Name ${label}`} disabled={disabled} />
         <Field label="Text name">
           <input
             aria-label={`Text name ${label}`}
@@ -1106,6 +1142,38 @@ function RefEditor({
         })}
       </div>
     </div>
+  )
+}
+
+// NameInput renders the name of a client, a group or a role, committed on blur or Enter.
+function NameInput({
+  field,
+  label,
+  ariaLabel,
+  disabled,
+}: {
+  field: NameFieldProps
+  label: string
+  ariaLabel: string
+  disabled: boolean
+}) {
+  const errorId = useId()
+  return (
+    <Field label={label}>
+      <input
+        aria-label={ariaLabel}
+        aria-invalid={field.error ? true : undefined}
+        aria-describedby={field.error ? errorId : undefined}
+        type="text"
+        disabled={disabled}
+        value={field.value}
+        onChange={(event) => field.onType(event.target.value)}
+        onBlur={field.onCommit}
+        onKeyDown={(event) => { if (event.key === 'Enter') field.onCommit() }}
+        className={`w-full font-mono ${input}`}
+      />
+      {field.error ? <span id={errorId} className="mt-1 block text-sm text-danger-text">{field.error}</span> : null}
+    </Field>
   )
 }
 

@@ -430,4 +430,136 @@ describe('DynSecPanel', () => {
     expect(screen.getByText(/may reach the control channel of the plugin/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument()
   })
+
+  const emptyElement = { textname: '', textdescription: '' }
+  const named = {
+    ...document,
+    clients: [
+      { ...emptyElement, username: 'a', roles: [{ rolename: 'a', priority: 0 }], groups: [{ groupname: 'a', priority: 0 }] },
+      { ...emptyElement, username: 'lector', roles: [{ rolename: 'lector', priority: 0 }], groups: [{ groupname: 'lector', priority: 0 }] },
+    ],
+    groups: ['a', 'lector'].map((groupname) => ({ ...emptyElement, groupname, roles: [{ rolename: groupname, priority: 0 }], clients: [{ username: groupname, priority: 0 }] })),
+    roles: ['a', 'lector'].map((rolename) => ({ ...emptyElement, rolename, acls: [] })),
+    anonymous_group: 'lector',
+  }
+  const kinds = [
+    { kind: 'client', field: 'Username' },
+    { kind: 'group', field: 'Name' },
+    { kind: 'role', field: 'Name' },
+  ]
+
+  async function renderNamed(role = 'operator') {
+    const sent: Array<typeof named> = []
+    globalThis.fetch = installFetchMock({
+      ...stepUpRoute,
+      'GET /api/v1/broker/dynsec': () => jsonResponse(dynSecState({ document: named })),
+      'POST /api/v1/broker/dynsec/preview': (init) => {
+        sent.push(JSON.parse(String(init?.body)).document)
+        return jsonResponse({ plan_id: 'plan-1', kind: 'update', plan: { changes: [] }, backend: 'dynamic-security', has_changes: true })
+      },
+    }) as unknown as typeof fetch
+    const user = userEvent.setup()
+    render(<DynSecPanel token="token" onLogout={() => {}} role={role} />)
+    await screen.findByLabelText('Username client 1')
+    const preview = async () => {
+      const count = sent.length
+      await user.click(screen.getByRole('button', { name: 'Preview' }))
+      await waitFor(() => expect(sent).toHaveLength(count + 1))
+      return sent[count]
+    }
+    return { user, sent, preview }
+  }
+
+  it.each(kinds)('moves only the references of the renamed $kind when typing through another name (S7)', async ({ kind, field }) => {
+    const { user, preview } = await renderNamed()
+    const input = screen.getByLabelText(`${field} ${kind} 2`)
+    await user.clear(input)
+    await user.type(input, 'ab')
+    expect(input).toHaveFocus()
+
+    const doc = await preview()
+    const renamed = (own: string) => (own === kind ? 'ab' : 'lector')
+    expect(doc.clients.map((c) => c.username)).toEqual(['a', renamed('client')])
+    expect(doc.groups.map((g) => g.groupname)).toEqual(['a', renamed('group')])
+    expect(doc.roles.map((r) => r.rolename)).toEqual(['a', renamed('role')])
+    expect(doc.clients.map((c) => c.roles[0].rolename)).toEqual(['a', renamed('role')])
+    expect(doc.clients.map((c) => c.groups[0].groupname)).toEqual(['a', renamed('group')])
+    expect(doc.groups.map((g) => g.roles[0].rolename)).toEqual(['a', renamed('role')])
+    expect(doc.groups.map((g) => g.clients[0].username)).toEqual(['a', renamed('client')])
+    expect(doc.anonymous_group).toBe(renamed('group'))
+  })
+
+  it.each(kinds)('shows a duplicate or empty $kind name as an error and keeps it out of the document (S7)', async ({ kind, field }) => {
+    const { user } = await renderNamed('admin')
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    await confirmMFA(user)
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled()
+    const input = screen.getByLabelText(`${field} ${kind} 2`)
+
+    await user.clear(input)
+    expect(input).toHaveAccessibleDescription('A name is required.')
+    await user.type(input, 'a')
+    await user.tab()
+
+    expect(input).toHaveValue('a')
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(input).toHaveAccessibleDescription(`Another ${kind} already uses this name.`)
+    expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+    expect(screen.getByText(`Fix the name of ${kind} 2 to preview or apply.`)).toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { name: 'lector', level: 4 })).toHaveLength(3)
+  })
+
+  it('blocks Apply while a name is not committed yet (S7)', async () => {
+    const { user } = await renderNamed('admin')
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    await confirmMFA(user)
+
+    await user.type(screen.getByLabelText('Name role 2'), 's')
+
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+  })
+
+  it('keeps a rejected name blocked until it is confirmed, even once it is free (S7)', async () => {
+    const { user, preview } = await renderNamed()
+    const second = screen.getByLabelText('Name role 2')
+    await user.clear(second)
+    await user.type(second, 'a')
+    await user.type(screen.getByLabelText('Name role 1'), 'z{Enter}')
+
+    expect(second).toHaveAccessibleDescription('Press Enter to keep this name.')
+    expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled()
+    await user.type(second, '{Enter}')
+
+    expect(second).not.toHaveAttribute('aria-invalid')
+    const doc = await preview()
+    expect(doc.roles.map((r) => r.rolename)).toEqual(['az', 'a'])
+    expect(doc.clients.map((c) => c.roles[0].rolename)).toEqual(['az', 'a'])
+  })
+
+  it.each(kinds)('adds and names two new ${kind}s in a row (S7)', async ({ kind, field }) => {
+    const { user, preview } = await renderNamed()
+    await user.click(screen.getByRole('button', { name: `Add ${kind}` }))
+    await user.click(screen.getByRole('button', { name: `Add ${kind}` }))
+    await user.type(screen.getByLabelText(`${field} ${kind} 3`), 'new')
+    await user.type(screen.getByLabelText(`${field} ${kind} 4`), 'newer')
+
+    const doc = await preview()
+    const names = {
+      client: doc.clients.map((c) => c.username),
+      group: doc.groups.map((g) => g.groupname),
+      role: doc.roles.map((r) => r.rolename),
+    }[kind as 'client' | 'group' | 'role']
+    expect(names).toEqual(['a', 'lector', 'new', 'newer'])
+  })
+
+  it('forgets an invalid name when an element is removed (S7)', async () => {
+    const { user } = await renderNamed()
+    await user.clear(screen.getByLabelText('Name role 1'))
+
+    await user.click(screen.getByRole('button', { name: 'Remove role role 1' }))
+
+    expect(screen.getByLabelText('Name role 1')).toHaveValue('lector')
+    expect(screen.getByRole('button', { name: 'Preview' })).toBeEnabled()
+  })
 })
