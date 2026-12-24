@@ -24,7 +24,7 @@
 #      Compose docs explicitly call out that this is NOT a production
 #      pattern — production uses mosquitto_passwd -c with a secret from
 #      a secret manager.
-#   3. Hands passwd, acl, the persistence directory and the log file to
+#   3. Hands the config and persistence directories and the log file to
 #      the MCM service user and runs the broker as that user (issue
 #      #394). MCM writes passwd/acl as its own non-root user, and
 #      Mosquitto warns (future versions refuse to load) a password or ACL
@@ -57,19 +57,10 @@ DEV_USER="${MCM_DEV_BROKER_USER:-admin}"
 BROKER_UID="${MCM_SERVICE_UID:-100}"
 BROKER_GID="${MCM_SERVICE_GID:-101}"
 BROKER_BIN="/usr/sbin/mosquitto"
+# docker-compose.prod.yml starts the broker through broker-supervisor.sh.
+LAUNCHER="${MCM_BROKER_LAUNCHER:-$BROKER_BIN}"
 
 mkdir -p "$CONFIG_DIR"
-
-# 0a. Make the shared config dir world-writable. The named volume is
-# pre-populated from the eclipse-mosquitto image's /mosquitto/config
-# contents which are owned by the mosquitto user (UID 1883). The mcm
-# service runs as a different UID and must be able to atomically
-# rewrite passwd/acl on every deploy apply. Without this chmod, the
-# atomic-rename applier in the deploy service fails with EACCES on the
-# cross-container write. Production deployments use the mosquitto user
-# consistently across both containers (see deploy/mosquitto/README.md),
-# so this 0777 shortcut is dev-only.
-chmod 777 "$CONFIG_DIR" 2>/dev/null || true
 
 # 1. Seed an absent config, or replace the image's anonymous-default config
 #    on first initialization. A missing marker alone is not evidence that an
@@ -185,7 +176,16 @@ if [ "$(id -u)" -eq 0 ]; then
         echo "mosquitto-bootstrap: user $BROKER_USER (uid $BROKER_UID) has primary group $(id -g "$BROKER_USER"), not $BROKER_GID" >&2
         exit 1
     fi
-    chown "$BROKER_UID:$BROKER_GID" "$CONFIG_DIR/passwd" "$CONFIG_DIR/acl" "$LOG_FILE"
+    # MCM replaces files in the config directory with a rename, so the
+    # directory has to belong to it too; nobody else needs access.
+    chown -hR "$BROKER_UID:$BROKER_GID" "$CONFIG_DIR"
+    chmod 750 "$CONFIG_DIR"
+    if [ -n "${MCM_BROKER_CONTROL_DIR:-}" ]; then
+        mkdir -p "$MCM_BROKER_CONTROL_DIR"
+        chown "$BROKER_UID:$BROKER_GID" "$MCM_BROKER_CONTROL_DIR"
+        chmod 700 "$MCM_BROKER_CONTROL_DIR"
+    fi
+    chown "$BROKER_UID:$BROKER_GID" "$LOG_FILE"
     chmod 600 "$CONFIG_DIR/passwd" "$CONFIG_DIR/acl" "$LOG_FILE"
     chmod 755 "$LOG_DIR"
     chown -R "$BROKER_UID:$BROKER_GID" /mosquitto/data
@@ -194,7 +194,7 @@ if [ "$(id -u)" -eq 0 ]; then
     # process the reload path signals with `docker exec … kill -HUP 1`.
     # The single-quoted $0 and $1 expand in the shell su starts.
     # shellcheck disable=SC2016
-    exec su -s /bin/sh "$BROKER_USER" -c 'exec "$0" -c "$1"' "$BROKER_BIN" "$CONFIG_DIR/mosquitto.conf"
+    exec su -s /bin/sh "$BROKER_USER" -c 'exec "$0" -c "$1"' "$LAUNCHER" "$CONFIG_DIR/mosquitto.conf"
 fi
 # Already started as the broker user (or a test fixture): nothing to hand over.
-exec "$BROKER_BIN" -c "$CONFIG_DIR/mosquitto.conf"
+exec "$LAUNCHER" -c "$CONFIG_DIR/mosquitto.conf"

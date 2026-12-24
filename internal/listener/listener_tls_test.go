@@ -276,6 +276,10 @@ type recordingConfWriter struct {
 	specs []listeners.ListenerSpec
 }
 
+func (w *recordingConfWriter) Read() ([]listeners.ListenerSpec, []string, error) {
+	return nil, nil, nil
+}
+
 func (w *recordingConfWriter) Write(specs []listeners.ListenerSpec) error {
 	w.specs = append(w.specs, specs...)
 	return nil

@@ -12,6 +12,9 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 pass() { printf 'PASS: %s\n' "$1"; }
 
+# The production file refuses to load without these.
+export MCM_IMAGE=mcm:prod MCM_AUTH_JWT_SECRET=x MCM_MOSQUITTO_PASSWORD=x
+
 for file in docker-compose.yml docker-compose.prod.yml; do
     config="$(docker compose -f "$ROOT/$file" -p mcm config --format json)" \
         || fail "$file: docker compose config failed"

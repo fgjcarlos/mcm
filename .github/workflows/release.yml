@@ -1,5 +1,11 @@
 name: release
 
+# A release is a tag on a commit of main whose CI passed:
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# Running the workflow by hand is a rehearsal: it builds both platforms and
+# the SBOM of any branch, and publishes nothing.
 on:
   push:
     tags:
@@ -7,39 +13,77 @@ on:
   workflow_dispatch: {}
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/mcm
 
 jobs:
+  check:
+    name: check the tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Read the version
+        id: version
+        run: bash scripts/release-version.sh "$GITHUB_REF" >> "$GITHUB_OUTPUT"
+      - name: Require a commit of main with a successful CI run
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit="$(git rev-parse "$GITHUB_SHA^{commit}")"
+          git merge-base --is-ancestor "$commit" origin/main || {
+            echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
+          passed="$(gh run list --workflow ci.yml --branch main --commit "$commit" --status success --json databaseId --jq length)"
+          [ "$passed" -gt 0 ] || {
+            echo "::error::CI has not passed on $commit; wait for it and run this job again"; exit 1; }
+
   release:
     name: build + push multi-arch + create GitHub Release
+    needs: check
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
+      # The build stages cross-compile; QEMU only runs the few commands of
+      # the final arm64 stage.
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
+        if: github.event_name == 'push'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract version from tag
-        id: version
-        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-
       - name: Compute build metadata
         id: meta
         run: |
-          echo "COMMIT=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-          echo "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          {
+            echo 'tags<<TAGS'
+            echo "$IMAGE:$VERSION"
+            # A prerelease never becomes what `latest` pulls.
+            if [ "${{ needs.check.outputs.prerelease }}" = false ]; then echo "$IMAGE:latest"; fi
+            echo 'TAGS'
+          } >> "$GITHUB_OUTPUT"
 
-      # ponytail: docker/build-push-action v6 only exposes imageid/digest/metadata.
-      # SBOM is published as an OCI attestation, not a writable file path. To attach
-      # a real SPDX file we generate one with syft in a sidecar step and upload it
-      # as a release asset — keeps the SBOM promise honest. Upgrade path: replace
-      # syft with an in-build SBOM step (buildx 0.13+) once the CI image pins it.
+      # The SBOM and the provenance are OCI attestations of the image, not
+      # files, so syft writes the SPDX file attached to the release.
       - name: Build and push multi-arch image
         id: build
         uses: docker/build-push-action@v6
@@ -47,72 +91,69 @@ jobs:
           context: .
           target: prod
           platforms: linux/amd64,linux/arm64
-          push: true
+          push: ${{ github.event_name == 'push' }}
           provenance: true
           sbom: true
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/mcm:${{ steps.version.outputs.VERSION }}
-            ghcr.io/${{ github.repository_owner }}/mcm:latest
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.check.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0
           build-args: |
-            VERSION=${{ steps.version.outputs.VERSION }}
-            COMMIT=${{ steps.meta.outputs.COMMIT }}
-            BUILD_DATE=${{ steps.meta.outputs.BUILD_DATE }}
+            VERSION=${{ needs.check.outputs.version }}
+            COMMIT=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+
+      # Already built above: this only loads the platform of the runner.
+      - name: Load the image for the checks
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: prod
+          load: true
+          tags: mcm:release
+          build-args: |
+            VERSION=${{ needs.check.outputs.version }}
+            COMMIT=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+
+      - name: The image reports the released version
+        run: docker run --rm mcm:release --version | tee /dev/stderr | grep -F "$VERSION"
 
       - name: Generate SPDX SBOM
-        id: sbom
         run: |
           mkdir -p artifacts
-          # Resolve the digest-tagged ref (digest output is sha256:...; we pull the
-          # tag for a stable ref syft can resolve locally).
-          docker pull ghcr.io/${{ github.repository_owner }}/mcm:${{ steps.version.outputs.VERSION }} >> /dev/null
-          docker run --rm \
-            -v /var/run/docker.sock:/var/run/docker.sock \
-            -v "$PWD/artifacts:/out" \
-            anchore/syft:latest \
-            packages \
-            -o spdx-json=/out/sbom.spdx.json \
-            ghcr.io/${{ github.repository_owner }}/mcm:${{ steps.version.outputs.VERSION }}
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            anchore/syft:v1.58.0 scan docker:mcm:release -o spdx-json > artifacts/sbom.spdx.json
+          jq -e '.packages | length > 0' artifacts/sbom.spdx.json
 
       - name: Create GitHub Release
+        if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true
           files: |
             artifacts/sbom.spdx.json
+          prerelease: ${{ needs.check.outputs.prerelease }}
           body: |
-            ## Docker images
-
-            Pull by tag (recommended for production):
+            ## Docker image
 
             ```
-            docker pull ghcr.io/${{ github.repository_owner }}/mcm:${{ steps.version.outputs.VERSION }}
+            docker pull ${{ env.IMAGE }}:${{ needs.check.outputs.version }}
             ```
 
-            The multi-arch manifest covers `linux/amd64` and `linux/arm64`.
+            `linux/amd64` and `linux/arm64`. To install it, follow the
+            [production guide](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/production.md).
 
-            ### Build metadata
+            - **Digest**: `${{ steps.build.outputs.digest }}`
+            - **Commit**: `${{ github.sha }}`
 
-            - **Manifest digest**: `${{ steps.build.outputs.digest }}`
-            - **Image**: `ghcr.io/${{ github.repository_owner }}/mcm:${{ steps.version.outputs.VERSION }}`
-            - **Commit**: `${{ steps.meta.outputs.COMMIT }}`
-            - **Built at**: `${{ steps.meta.outputs.BUILD_DATE }}`
-
-            ### Provenance and SBOM
-
-            The image was built with `docker buildx` provenance + SBOM attestations
-            (`--provenance=true --sbom=true`). Inspect OCI attestations with:
+            The SPDX SBOM is attached. The image also carries provenance and
+            SBOM attestations:
 
             ```
-            docker buildx imagetools inspect ghcr.io/${{ github.repository_owner }}/mcm:${{ steps.version.outputs.VERSION }} --raw
+            docker buildx imagetools inspect ${{ env.IMAGE }}:${{ needs.check.outputs.version }} --format '{{ json .Provenance }}'
             ```
-
-            A standalone SPDX-JSON SBOM is attached as a release asset
-            (`sbom.spdx.json`). Verify with:
-
-            ```
-            cosign verify-attestation --type spdxjson --certificate-identity-regexp '.*' \
-              ghcr.io/${{ github.repository_owner }}/mcm:${{ steps.version.outputs.VERSION }}
-            ```
-          prerelease: ${{ contains(steps.version.outputs.VERSION, '-') }}

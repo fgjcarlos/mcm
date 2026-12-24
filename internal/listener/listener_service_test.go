@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -252,6 +253,12 @@ type fakeConfWriter struct {
 	restoreErr   error
 	restoreCalls int
 	writeCalls   int
+	inFile       []listeners.ListenerSpec
+	notEditable  []string
+}
+
+func (f *fakeConfWriter) Read() ([]listeners.ListenerSpec, []string, error) {
+	return f.inFile, f.notEditable, nil
 }
 
 func (f *fakeConfWriter) Write(specs []listeners.ListenerSpec) error {
@@ -428,6 +435,9 @@ type orderedConfWriter struct {
 	restoreErr error
 }
 
+func (w *orderedConfWriter) Read() ([]listeners.ListenerSpec, []string, error) {
+	return nil, nil, nil
+}
 func (w *orderedConfWriter) Snapshot() ([]byte, error) {
 	*w.events = append(*w.events, "snapshot")
 	return []byte("old"), nil
@@ -524,5 +534,44 @@ func TestListenerService_Apply_SnapshotFailure_NoSQLitePersist(t *testing.T) {
 	}
 	if rows, _ := store.ListListenerSpecs(context.Background()); len(rows) != 0 {
 		t.Fatalf("stored rows = %d, want 0 when snapshot fails", len(rows))
+	}
+}
+
+// TestListenerServiceStartsFromTheBrokerFile pins that the listeners MCM did
+// not create are visible before the first apply, which rewrites all of them:
+// otherwise it silently removes the one MCM itself connects to.
+func TestListenerServiceStartsFromTheBrokerFile(t *testing.T) {
+	ctx := context.Background()
+	writer := &fakeConfWriter{
+		inFile:      []listeners.ListenerSpec{listenerSpec("listener-1", 1883)},
+		notEditable: []string{`"listener 0 /run/mosquitto.sock" (not a TCP port)`},
+	}
+	store := newInMemoryListenerStore(nil)
+	svc := newTestService(store, WithListenerConfWriter(writer))
+
+	rows, err := svc.List(ctx)
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(rows) != 1 || rows[0].Port != 1883 || rows[0].ID != "listener-1" {
+		t.Fatalf("List() = %+v, want the listener of mosquitto.conf", rows)
+	}
+
+	preview, err := svc.Preview(ctx, []listeners.ListenerSpec{listenerSpec("tls", 8883)}, PreviewOptions{})
+	if err != nil {
+		t.Fatalf("Preview() error = %v", err)
+	}
+	if !strings.Contains(preview.Diff, "-listener 1883 0.0.0.0") {
+		t.Errorf("the diff hides that listener 1883 is removed:\n%s", preview.Diff)
+	}
+	if len(preview.Warnings) != 1 || !strings.Contains(preview.Warnings[0].Message, "/run/mosquitto.sock") {
+		t.Errorf("warnings = %+v, want one about the listener that MCM cannot edit", preview.Warnings)
+	}
+
+	// Once MCM manages the listeners, its own list is the reference.
+	store = newInMemoryListenerStore([]storage.ListenerSpecRow{listenerRow("mine", 1884)})
+	rows, err = newTestService(store, WithListenerConfWriter(writer)).List(ctx)
+	if err != nil || len(rows) != 1 || rows[0].ID != "mine" {
+		t.Fatalf("List() = %+v, %v; want the stored listener", rows, err)
 	}
 }

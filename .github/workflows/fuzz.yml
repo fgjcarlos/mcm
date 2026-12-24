@@ -5,38 +5,37 @@ on:
     - cron: "0 2 * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   fuzz:
-    name: fuzz ${{ matrix.package }}
+    name: ${{ matrix.target }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        package:
-          - acl
-          - schema
+        include:
+          - { package: acl, target: FuzzValidateTopicFilter }
+          - { package: acl, target: FuzzValidateRule }
+          - { package: schema, target: FuzzValidateSchemaDocument }
+          - { package: schema, target: FuzzValidateJSONPayload }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
-      # Go's testing package refuses to run -fuzz when the flag matches more
-      # than one fuzz target in the same process, so we run each target in
-      # its own go test invocation. Each invocation gets a 10 s budget.
-      - name: Run fuzz targets
+      - name: Fuzz
         run: |
-          set -e
-          go test -run '^$' -fuzz='^FuzzValidateTopicFilter$' -fuzztime=10s ./internal/${{ matrix.package }}/
-          go test -run '^$' -fuzz='^FuzzValidateRule$' -fuzztime=10s ./internal/${{ matrix.package }}/
-          go test -run '^$' -fuzz='^FuzzValidateSchemaDocument$' -fuzztime=10s ./internal/${{ matrix.package }}/
-          go test -run '^$' -fuzz='^FuzzValidateJSONPayload$' -fuzztime=10s ./internal/${{ matrix.package }}/
-      - name: Upload failing input on panic
+          # `go test -fuzz` passes when nothing matches, so a renamed target
+          # would look like a clean run.
+          go test -list '^${{ matrix.target }}$' ./internal/${{ matrix.package }}/ | grep -qx '${{ matrix.target }}'
+          go test -run '^$' -fuzz='^${{ matrix.target }}$' -fuzztime=60s ./internal/${{ matrix.package }}/
+      - name: Upload the failing input
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: fuzz-failures-${{ matrix.package }}
-          path: |
-            internal/${{ matrix.package }}/testdata/fuzz/Fuzz*/*.testcase
-            **/testdata/fuzz/Fuzz*/*.testcase
+          name: fuzz-failure-${{ matrix.target }}
+          path: internal/${{ matrix.package }}/testdata/fuzz/
           if-no-files-found: ignore

@@ -1185,8 +1185,9 @@ paths:
       tags: [Listeners]
       summary: List currently active listener specs
       description: |
-        Requires viewer or higher. Returns the persisted listener specs
-        ordered by bind then port.
+        Requires viewer or higher. Returns the listener specs MCM manages.
+        Until the first apply those are the listeners `mosquitto.conf`
+        declares, when MCM can read it.
       responses:
         "200":
           description: Listener page.

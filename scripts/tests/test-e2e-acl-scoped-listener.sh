@@ -304,7 +304,7 @@ NEW_LISTENER="$(jq -cn --arg id "$SCOPED_LISTENER_ID" --argjson port "$SCOPED_PO
 GLOBAL_LISTENER="$(jq -cn --arg id "$GLOBAL_LISTENER_ID" --argjson port "$GLOBAL_PORT" \
     '{id: $id, port: $port, bind: "0.0.0.0", protocols: ["mqtt"]}')"
 DESIRED="$(jq -c --argjson new "$NEW_LISTENER" --argjson global "$GLOBAL_LISTENER" \
-    '. + [$global] + [$new]' <<<"$LISTENERS")"
+    'map(select((.Port // .port) != $global.port and (.Port // .port) != $new.port)) + [$global, $new]' <<<"$LISTENERS")"
 apply_listener_configuration "$DESIRED" || exit 1
 sleep 5
 pass 4 "the listeners ${GLOBAL_LISTENER_ID} and ${SCOPED_LISTENER_ID} are applied"

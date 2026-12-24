@@ -263,6 +263,10 @@ type listenerWriterAdapter struct {
 	w *listenerwriter.FileWriter
 }
 
+func (a listenerWriterAdapter) Read() ([]listeners.ListenerSpec, []string, error) {
+	return a.w.Read()
+}
+
 func (a listenerWriterAdapter) Write(specs []listeners.ListenerSpec) error {
 	_, err := a.w.Write(specs)
 	return err

@@ -23,38 +23,20 @@ production are in [production section 3](../../docs/production.md#3-secrets-mana
 
 ## Production deployment
 
-Production deployments must NOT rely on auto-generated credentials. Two
+Production deployments must NOT rely on default credentials. Two
 supported options:
 
-### Option A — use the secrets override
+### Option A — the production Compose stack
 
-The repo ships `docker-compose.secrets.yml` at the root. It requires the
-JWT secret and passes through either `MCM_SETUP_TOKEN` for interactive
-first-admin setup or both explicit bootstrap admin variables for
-automated provisioning. Set the values in your shell or a gitignored
-`.env` file. The setup token is separate from the MQTT broker password.
-For interactive setup:
+[`docker-compose.prod.yml`](../../docker-compose.prod.yml) runs MCM and the
+broker without the Docker socket, without root in MCM and without default
+credentials. Follow the
+[installation steps](../../docs/production.md#install-the-production-stack).
 
-```bash
-export MCM_AUTH_JWT_SECRET="$(openssl rand -hex 32)"
-export MCM_SETUP_TOKEN="$(openssl rand -hex 32)"
-docker compose -f docker-compose.yml -f docker-compose.secrets.yml up -d
-```
-
-Use the configured setup token in the browser; keep it private. Compose
-refuses to start without the JWT secret. For automated
-provisioning instead, set both bootstrap admin variables and leave the
-setup token unset; the interactive setup token is not required in that
-case.
-
-This is a **secrets-only override**. It does not by itself harden the
-runtime: the dev compose it layers on top of still exposes
-localhost-bound plaintext MQTT/WebSocket, publishes MCM's HTTP API
-without TLS, and uses the dev Mosquitto conf (anonymous + plain TCP).
-For production, also apply the network/auth/TLS hardening from
-[deploy/mosquitto/README.md](../mosquitto/README.md) and the rest of
-this file's production checklist. The override is meant to be the
-*first* layer, not the whole one.
+`docker-compose.secrets.yml` is not an alternative to it: it only makes the
+development stack require `MCM_AUTH_JWT_SECRET`. That stack still mounts the
+Docker socket, uses a fixed broker password and publishes plaintext MQTT and
+the MCM API.
 
 ### Option B — mount `config.yaml` and set `MCM_*` overrides
 
@@ -86,23 +68,18 @@ generated `.bootstrap.json` survives. A fresh `docker volume rm`
 followed by an up will generate a new JWT secret and invalidate
 existing tokens.
 
-### Switching Mosquitto to production auth and TLS
+### Development and production broker
 
-The development `mosquitto.conf` ships with `allow_anonymous false` plus a shared passwd/acl file pattern (see [Integration with MCM](../mosquitto/README.md#integration-with-mcm) in the Mosquitto README), but the production template still requires file, ACL and activation alignment. See [known limitations](../../docs/production.md#current-limitations). The development shortcuts are:
+| | `docker-compose.yml` | `docker-compose.prod.yml` |
+|---|---|---|
+| Broker account of MCM | Fixed (`mcm-dev-broker-password`), so a clean clone works | Required in `.env` |
+| Reload and restart | `docker exec` through the mounted Docker socket | Requests in a shared volume ([`deploy/mosquitto/prod/`](../mosquitto/prod/)) |
+| Published MQTT | Plaintext `1883` and `9001` | TLS on `8883`, once you add the listener |
 
-- **Dev**: the bootstrap runs the broker as the mcm UID/GID (`MCM_SERVICE_UID`/`MCM_SERVICE_GID`), so the broker owns the passwd/acl files MCM writes into the shared volume, as Mosquitto requires. The bootstrap admin password is hardcoded (`mcm-dev-broker-password`) in both `mosquitto-bootstrap.sh` and `docker-compose.yml` so a clean clone works without operator input. The mcm service mounts `/var/run/docker.sock` to run `docker exec … kill -HUP 1` for reloads.
-- **Production**: drop the `user root` directive, source the broker password from a secret manager (do NOT hardcode), do NOT mount the Docker socket into mcm, and use [`deploy/mosquitto/config/mosquitto.prod.conf`](../mosquitto/config/mosquitto.prod.conf) as the broker config (TLS on port `8883`, uncomment `require_certificate true` if mutual TLS is required). Configure MCM's `mosquitto.tls` settings to connect on `8883`.
-
-For production:
-
-1. Copy `deploy/mosquitto/config/mosquitto.prod.conf` to your deployment and follow the comments inside it to:
-   - Create a password file with `mosquitto_passwd` as the broker user (UID 1883).
-   - Supply TLS certificates on port `8883`.
-2. Mount `mosquitto.prod.conf` as `/mosquitto/config/mosquitto.conf` in your Mosquitto container (update the volume binding in `docker-compose.yml`).
-3. Align the broker password and ACL references with MCM deploy paths, then verify filesystem ownership and signaling. File mode without a PID path does not signal the broker; configure the reload and restart commands described in [production section 3](../../docs/production.md#3-secrets-management).
-4. Configure MCM's `mosquitto.tls` settings to connect on port `8883` and verify authentication plus allowed/denied operations.
-
-See [deploy/mosquitto/README.md](../mosquitto/README.md) for the full TLS checklist, the MCM-side config fields, and the integration model.
+In both, `mosquitto-bootstrap.sh` runs the broker as the mcm UID/GID, so it owns
+the passwd/acl files MCM writes, as Mosquitto requires. For a broker you run
+yourself, see [production section 3](../../docs/production.md#3-secrets-management)
+and the [TLS checklist](../mosquitto/README.md).
 
 ### Image HEALTHCHECK
 
@@ -174,6 +151,6 @@ curl -s http://localhost:8080/api/v1/status | jq .
 The dev Compose stack stores administrator state inside the `mcm_data`
 Docker volume. Treat that volume as sensitive — anyone who can read it
 can mint JWTs. Production
-deployments must use the prod override (or mount `config.yaml` with
+deployments must use the production stack (or mount `config.yaml` with
 explicit env vars), use strong secrets, terminate HTTPS in front of
 MCM, and follow the [production TLS checklist](../mosquitto/README.md#production-tls-checklist).

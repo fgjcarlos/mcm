@@ -244,6 +244,28 @@ func TestCheckDeployCapabilitiesCommands(t *testing.T) {
 		}
 	})
 
+	// The documented commands are bare names ("systemctl reload ..."),
+	// which the runner resolves through PATH.
+	t.Run("commands are resolved through PATH", func(t *testing.T) {
+		t.Parallel()
+		deployCfg := config.DeployConfig{
+			Mode:           "file",
+			ACLPath:        filepath.Join(dir, "acl"),
+			PasswdPath:     filepath.Join(dir, "passwd"),
+			ReloadCommand:  []string{"true", "reload"},
+			RestartCommand: []string{"true", "restart"},
+		}
+		if err := checkDeployCapabilities(deployCfg, config.MosquittoConfig{}, mosquitto.FileApplier{}, discardLogger()); err != nil {
+			t.Fatalf("checkDeployCapabilities: %v", err)
+		}
+
+		deployCfg.ReloadCommand = []string{"mcm-no-such-command"}
+		err := checkDeployCapabilities(deployCfg, config.MosquittoConfig{}, mosquitto.FileApplier{}, discardLogger())
+		if err == nil || !strings.Contains(err.Error(), "reload_command") {
+			t.Fatalf("error = %v, want one that mentions reload_command", err)
+		}
+	})
+
 	t.Run("missing restart command fails", func(t *testing.T) {
 		t.Parallel()
 		deployCfg := config.DeployConfig{

@@ -1,121 +1,127 @@
-# MCM production-style deploy stack — issue #294.
+# MCM production stack: MCM and Mosquitto on one host, behind a reverse
+# proxy. The full guide is docs/production.md; the short version is a `.env`
+# file (gitignored, mode 0600) next to this one:
 #
-# Mirrors the production managed flow without giving MCM access to the
-# Docker socket:
+#   COMPOSE_FILE=docker-compose.prod.yml
+#   MCM_IMAGE=ghcr.io/fgjcarlos/mcm:<version>
+#   MCM_AUTH_JWT_SECRET=<openssl rand -hex 32>
+#   MCM_MOSQUITTO_PASSWORD=<openssl rand -hex 32>
+#   MCM_SETUP_TOKEN=<openssl rand -hex 32>
 #
-#   - mosquitto runs as root, the user MCM runs as here, so it owns the
-#     passwd/acl files MCM writes (issue #394).
-#   - The mcm service shares a NAMED VOLUME with mosquitto for the
-#     passwd/acl files but does NOT mount /var/run/docker.sock.
-#   - Reload is signalled via MCM_MOSQUITTO_DEPLOY_RELOAD_COMMAND
-#     running a helper script that sends SIGHUP to the broker.
-#   - mosquitto and mcm share the host PID namespace (`pid: host`) so
-#     the helper script can find mosquitto's PID. In real production
-#     this is replaced by a service unit (e.g. `systemctl reload
-#     mosquitto`) or an out-of-band signal — the helper script is the
-#     CI analogue.
+# and `docker compose up -d`.
 #
-# This file is exercised by scripts/e2e-prod.sh. The dev flow uses
-# docker-compose.yml (which mounts the docker socket and uses the
-# `docker exec kill -HUP 1` path).
+# What differs from docker-compose.yml, the development stack:
+#   - No Docker socket, no host PID namespace and no root in MCM. MCM
+#     reloads and restarts the broker by leaving a request in the
+#     mosquitto_control volume, which the broker container answers
+#     (deploy/mosquitto/prod/). Those are the only two things it can ask for.
+#   - No default credentials: Compose refuses to start without them.
+#   - MCM listens on the loopback interface of the host only; the reverse
+#     proxy owns the public address and TLS.
+#   - The plaintext MQTT listener is reachable by MCM alone. Port 8883 is
+#     published but closed until you upload a certificate and add a TLS
+#     listener on it from the UI.
+#
+# scripts/e2e-prod.sh runs this file in CI.
 
 services:
   mosquitto:
     image: eclipse-mosquitto:2.0
-    container_name: mcm-prod-mosquitto
-    pid: host
     restart: unless-stopped
+    ports:
+      - "${MCM_BROKER_TLS_PORT:-8883}:8883"
     volumes:
       - mosquitto_config:/mosquitto/config
-      # Broker persistence (retained messages, sessions) — issue #423.
-      # Must outlive container recreation and is the volume
-      # backup.sh --include-broker-data / restore.sh cover.
       - mosquitto_data:/mosquitto/data
       - mosquitto_logs:/mosquitto/log
-      - ./deploy/mosquitto/config:/mosquitto-init:ro
-    # Run the dev bootstrap: it seeds config/passwd/acl and starts the
-    # broker as MCM_SERVICE_UID/MCM_SERVICE_GID.
-    command: /mosquitto-init/mosquitto-bootstrap.sh
+      - mosquitto_control:/mosquitto/control
+      - ./deploy/mosquitto/config/mosquitto-bootstrap.sh:/mosquitto-init/mosquitto-bootstrap.sh:ro
+      # The seed of a new volume; afterwards MCM manages the file in it.
+      - ./deploy/mosquitto/config/mosquitto.prod.conf:/mosquitto-init/mosquitto.conf:ro
+      - ./deploy/mosquitto/prod/broker-supervisor.sh:/mosquitto-init/broker-supervisor.sh:ro
+    entrypoint: /mosquitto-init/mosquitto-bootstrap.sh
+    command: []
     environment:
-      # MCM runs as root below, so the broker runs as root too and owns
-      # the passwd/acl files MCM writes (issue #394).
-      MCM_SERVICE_UID: "0"
-      MCM_SERVICE_GID: "0"
+      # The uid/gid of the mcm user in the MCM image: the broker runs as it,
+      # so it owns the files MCM writes.
+      MCM_SERVICE_UID: "100"
+      MCM_SERVICE_GID: "101"
+      # First-boot broker account, the one MCM connects with. The name of
+      # these two variables predates this stack.
+      MCM_DEV_BROKER_USER: ${MCM_MOSQUITTO_USERNAME:-mcm}
+      MCM_DEV_BROKER_PASSWORD: ${MCM_MOSQUITTO_PASSWORD:?required}
+      MCM_BROKER_LAUNCHER: /mosquitto-init/broker-supervisor.sh
+      MCM_BROKER_CONTROL_DIR: /mosquitto/control
+    # The bootstrap starts as root to hand the volumes to the broker user and
+    # then drops to it: it needs these capabilities and no other.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
     healthcheck:
-      # The eclipse-mosquitto image ships busybox; use `nc -z` to confirm
-      # the MQTT listener accepts TCP connections. Combined with the
-      # bootstrap's first-boot `mosquitto_passwd -c`, a successful
-      # listener probe implies the broker is fully booted.
       test: ["CMD-SHELL", "nc -z 127.0.0.1 1883 || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 15s
+    # Mosquitto saves its persistence file before it stops.
+    stop_grace_period: 30s
+    logging: &logging
+      driver: json-file
+      options: { max-size: 10m, max-file: "5" }
 
   mcm:
-    image: mcm:dev
-    container_name: mcm-prod-server
-    # Share mosquitto's PID namespace so the reload helper script
-    # can find the broker's process. In a real production deployment
-    # this is replaced by an out-of-band signal (systemd, SSH, etc.).
-    pid: "service:mosquitto"
-    # Run as root so the reload helper script can send SIGHUP to the
-    # broker process. Production deployments run MCM as a non-root
-    # user with the minimal capability set — see docs/production.md
-    # for the secure equivalent. The dev image (`mcm:dev`) is not
-    # built to drop privileges, so this test is the simplest
-    # representation of "MCM has the signal capability it needs".
-    user: root
+    image: ${MCM_IMAGE:?required}
     restart: unless-stopped
-    ports:
-      - "8080:8080"
     depends_on:
       mosquitto:
         condition: service_healthy
+    ports:
+      - "127.0.0.1:${MCM_PUBLISH_PORT:-8080}:8080"
     volumes:
-      # MCM data persistence (issue #444): holds mcm.db and the
-      # .bootstrap.json JWT secret. Must outlive container recreation
-      # (`up --force-recreate`) and image upgrades, and is the volume
-      # backup.sh / restore.sh cover.
+      # mcm.db and, when no secret is configured, the generated JWT secret.
       - mcm_data:/var/lib/mcm
       - mosquitto_config:/var/lib/mosquitto-config
-      # Broker logs are readable by MCM for bounded diagnostics ingestion.
+      - mosquitto_control:/var/lib/mosquitto-control
       - mosquitto_logs:/mosquitto/log:ro
-      # Reload helper script — production analogue of `systemctl reload`.
-      - ./deploy/mosquitto/prod/reload-mosquitto.sh:/usr/local/bin/reload-mosquitto.sh:ro
+      - ./deploy/mosquitto/prod/broker-control.sh:/usr/local/bin/broker-control.sh:ro
     environment:
-      MCM_HTTP_BIND_ADDRESS: 0.0.0.0
-      # Interactive first-admin setup token; supply through the deployment secret store.
-      MCM_SETUP_TOKEN:
-      MCM_BOOTSTRAP_ADMIN_USERNAME:
-      MCM_BOOTSTRAP_ADMIN_PASSWORD:
-      # Production deploy configuration — issue #294.
+      MCM_AUTH_JWT_SECRET: ${MCM_AUTH_JWT_SECRET:?required}
+      # First administrator: the setup token to create it in the browser, or
+      # both bootstrap variables to create it without one.
+      MCM_SETUP_TOKEN: ${MCM_SETUP_TOKEN:-}
+      MCM_BOOTSTRAP_ADMIN_USERNAME: ${MCM_BOOTSTRAP_ADMIN_USERNAME:-}
+      MCM_BOOTSTRAP_ADMIN_PASSWORD: ${MCM_BOOTSTRAP_ADMIN_PASSWORD:-}
+      # A proxy on this host reaches the published port through the gateway
+      # of the network below, so that is the peer whose X-Forwarded-For MCM
+      # has to believe. Only this stack is in the network.
+      MCM_HTTP_TRUSTED_PROXIES: ${MCM_HTTP_TRUSTED_PROXIES:-${MCM_SUBNET:-172.31.213.0/28}}
+      MCM_MOSQUITTO_HOST: mosquitto
+      MCM_MOSQUITTO_PORT: "1883"
+      MCM_MOSQUITTO_USERNAME: ${MCM_MOSQUITTO_USERNAME:-mcm}
+      MCM_MOSQUITTO_PASSWORD: ${MCM_MOSQUITTO_PASSWORD:?required}
+      MCM_MOSQUITTO_LOG_PATH: /mosquitto/log/mosquitto.log
+      MCM_MOSQUITTO_CONFIG_DIR: /var/lib/mosquitto-config
       MCM_MOSQUITTO_DEPLOY_MODE: file
       MCM_MOSQUITTO_DEPLOY_ACL_PATH: /var/lib/mosquitto-config/acl
       MCM_MOSQUITTO_DEPLOY_PASSWD_PATH: /var/lib/mosquitto-config/passwd
-      MCM_MOSQUITTO_DEPLOY_RELOAD_COMMAND: /usr/local/bin/reload-mosquitto.sh
-      MCM_MOSQUITTO_USERNAME: admin
-      MCM_MOSQUITTO_PASSWORD: mcm-dev-broker-password
-      MCM_MOSQUITTO_LOG_PATH: /mosquitto/log/mosquitto.log
-    # Note: NO /var/run/docker.sock mount. The reload command signals
-      # the broker via SIGHUP using the shared host PID namespace.
+      MCM_MOSQUITTO_DEPLOY_RELOAD_COMMAND: /usr/local/bin/broker-control.sh reload
+      MCM_MOSQUITTO_DEPLOY_RESTART_COMMAND: /usr/local/bin/broker-control.sh restart
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
 
-  mosquitto-clients:
-    # Helper container that runs mosquitto_sub / mosquitto_pub against
-    # the broker. Used by scripts/e2e-prod.sh to verify the new ACL
-    # is in effect.
-    image: eclipse-mosquitto:2.0
-    container_name: mcm-prod-clients
-    # Network alias is sufficient for the client to reach the broker.
-    # No PID namespace sharing — the client only does pub/sub.
-    restart: unless-stopped
-    depends_on:
-      mcm:
-        condition: service_started
-    command: ["sleep", "infinity"]
+networks:
+  default:
+    ipam:
+      config:
+        # Change it if this range is already in use on the host.
+        - subnet: ${MCM_SUBNET:-172.31.213.0/28}
 
 volumes:
   mosquitto_config:
   mosquitto_data:
   mosquitto_logs:
+  mosquitto_control:
   mcm_data:

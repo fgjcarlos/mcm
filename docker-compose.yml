@@ -111,11 +111,8 @@ services:
       # to signal the broker. The Docker CLI is installed in the mcm
       # image (Dockerfile: apk add docker-cli) for the same reason. Do
       # NOT do this in production — a process with socket access is
-      # effectively root on the host. For production use the `file`
-      # deploy mode with a shared filesystem where the broker reads
-      # the passwd/acl on a controlled restart, or run mosquitto and
-      # mcm on the same host so the `pid_path` file mode works
-      # directly.
+      # effectively root on the host. docker-compose.prod.yml does
+      # without it.
       - /var/run/docker.sock:/var/run/docker.sock
     # The host's Docker socket group. The image already joins the
     # conventional socket GID 999, but that GID is baked at BUILD time:
@@ -141,9 +138,8 @@ services:
     # credentials MCM uses to connect to the bundled Mosquitto broker;
     # they MUST match the dev admin user/password the mosquitto
     # bootstrap script seeds into /mosquitto/config/passwd. Hardcoded
-    # for clean-clone convenience. For production see
-    # deploy/mosquitto/config/mosquitto.prod.conf and the production
-    # checklist in deploy/mosquitto/README.md.
+    # for clean-clone convenience. For production use
+    # docker-compose.prod.yml.
     #
     # Other fields come from internal/config.Default() and may be
     # overridden with MCM_* env vars (MCM_HTTP_PORT, MCM_DATABASE_PATH,

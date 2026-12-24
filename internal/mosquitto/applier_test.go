@@ -189,7 +189,7 @@ func TestFileApplierApply(t *testing.T) {
 	t.Run("ReloadCommand failure triggers rollback", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		runner := &fakeRunner{err: errors.New("systemctl: unit mosquitto.service not found")}
+		runner := &fakeRunner{err: errors.New("exit status 5"), output: []byte("unit mosquitto.service not found\n")}
 		fa := FileApplier{
 			ACLPath:       filepath.Join(dir, "acl"),
 			PasswdPath:    filepath.Join(dir, "passwd"),
@@ -208,6 +208,10 @@ func TestFileApplierApply(t *testing.T) {
 		err := fa.Apply(context.Background(), ApplyRequest{ACLBody: "new acl", ACLSnapshot: "old acl", PasswdBody: "new passwd", PasswdSnapshot: "old passwd"})
 		if !errors.Is(err, ErrApplyRestored) {
 			t.Fatalf("Apply error = %v, want ErrApplyRestored", err)
+		}
+
+		if !strings.Contains(err.Error(), "unit mosquitto.service not found") {
+			t.Errorf("Apply error = %v, want it to carry the output of the command", err)
 		}
 
 		// On-disk files must be reverted to the snapshot.
