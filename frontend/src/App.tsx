@@ -360,10 +360,27 @@ function navIdFromPath(pathname: string) {
 }
 
 function App() {
-  const { token, currentUser, handleLogin, handleLogout, refreshCurrentUser } = useAuthSession()
+  const { token, currentUser, restoreFailed, retryRestore, handleLogin, handleLogout, refreshCurrentUser } = useAuthSession()
 
   if (!token) {
     return <LoginScreen onLogin={handleLogin} />
+  }
+
+  if (!currentUser && restoreFailed) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-frame p-6 text-enamel">
+        <div className="max-w-md">
+          <div role="alert">
+            <h1 className="text-lg font-semibold text-enamel-bright">MCM is not answering</h1>
+            <p className={`mt-2 ${bodyText}`}>Your session is still stored in this browser. MCM may be restarting, or the connection to it failed.</p>
+          </div>
+          <div className="mt-6 flex flex-wrap items-center gap-3">
+            <button type="button" className={leverPrimary} onClick={retryRestore}>Try again</button>
+            <button type="button" className={leverSecondary} onClick={handleLogout}>Sign out</button>
+          </div>
+        </div>
+      </div>
+    )
   }
 
   if (!currentUser) {
@@ -948,7 +965,7 @@ function SparkplugDetails({
               <tbody>
                 {pager.rows.map(({ item: metric, index }) => (
                   <tr key={`${metric.name}-${index}`} className={tableRow}>
-                    <td className="break-all py-2 pr-4 font-mono text-enamel-bright">{metric.name || <span className="italic text-enamel-muted">unnamed</span>}</td>
+                    <td className="break-all py-2 pr-4 font-mono text-enamel-bright">{metric.name || <span className="italic text-enamel-muted">{metric.alias ? `alias ${metric.alias}` : 'unnamed'}</span>}</td>
                     <td className="py-2 pr-4 font-mono text-enamel-soft">{metric.datatype}</td>
                     <td className="break-all py-2 pr-4 font-mono text-enamel">
                       {metric.is_null ? (

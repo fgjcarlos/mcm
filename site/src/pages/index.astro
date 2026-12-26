@@ -52,7 +52,7 @@ const stack = ["Go 1.25", "SQLite", "Mosquitto", "React 19 + Vite 8", "REST + We
           <p class="mt-6 max-w-[62ch] text-lg leading-relaxed text-enamel-soft sm:mt-8 sm:text-xl">
             Mosquitto is the server that routes MQTT messages between devices. MCM adds a browser interface and API to manage one Mosquitto broker; Mosquitto continues to handle the messages.
           </p>
-          <p class="mt-4 max-w-[62ch] leading-relaxed text-enamel">Alpha: useful configuration controls are available today, while the graphical configuration interface is still incomplete.</p>
+          <p class="mt-4 max-w-[62ch] leading-relaxed text-enamel">Alpha: you can already review, apply and recover a configuration from the browser, while some Mosquitto settings still have no form.</p>
           <div class="mt-8 flex flex-wrap gap-3 sm:mt-10">
             <LeverButton href="#quick-start">
               Try locally
@@ -71,7 +71,7 @@ const stack = ["Go 1.25", "SQLite", "Mosquitto", "React 19 + Vite 8", "REST + We
       </TrackSection>
 
       <TrackSection class="mt-28 sm:mt-36" titleId="availability-title" title={"What you can change today\u2060—and what remains."}>
-        <p slot="lede">The available controls are real; coverage and production readiness are not complete.</p>
+        <p slot="lede">The core configuration journey is delivered; coverage and production readiness are not complete.</p>
         <div class="grid divide-y divide-track lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:divide-x lg:divide-y-0">
           <article class="pb-8 lg:pb-0 lg:pr-10">
             <h3 class="text-2xl font-semibold uppercase tracking-[0.04em] text-enamel-bright">Available controls</h3>
@@ -99,7 +99,7 @@ const stack = ["Go 1.25", "SQLite", "Mosquitto", "React 19 + Vite 8", "REST + We
         <p slot="lede">Real captures from a running MCM local stack. Select any image to inspect it at full size. The dashboard also has a Broker diagnostics workspace reporting the broker's own view of connections, logs and metrics.</p>
         <EvidenceFigure
           image={deployPanel}
-          alt="MCM deploy panel showing configuration preview controls and deployment history with a verified activation entry."
+          alt="MCM deploy page: the preview button, the five steps of a change, and a history with two verified deployments, one rolled back and one failed."
           openLabel="Open full-size MCM deploy panel capture"
         >
           <ul aria-label="Deployment outcomes in this capture" class="mb-3 flex flex-wrap gap-x-6 gap-y-2">
@@ -110,20 +110,20 @@ const stack = ["Go 1.25", "SQLite", "Mosquitto", "React 19 + Vite 8", "REST + We
           <p>Deploy panel: preview configuration changes before applying them; the history records every outcome, including both recovery paths.</p>
           <details class="mt-3">
             <summary class="text-enamel">Why the outcomes occurred</summary>
-            <p class="mt-1">Entry 3 was verified by a user-grant probe, entry 2 rolled back because no activation probe was available, and entry 1 failed during apply and restored the saved snapshot.</p>
+            <p class="mt-1">We paused the broker on purpose to show both recovery paths. Entries 1 and 4 were verified by signing in to the broker as a real user. Entry 3 was rolled back because the broker did not answer that check. Entry 2 failed because the broker did not answer the reload request, and MCM restored the saved files.</p>
           </details>
         </EvidenceFigure>
         <div class="mt-16 grid gap-12 sm:grid-cols-2 sm:gap-8">
           <EvidenceFigure
             image={brokerOverview}
-            alt="MCM broker overview showing connection status, observed message rate and top topics."
+            alt="MCM dashboard: the broker is connected and receiving traffic, nothing is pending, and the message rate and top topics are listed below."
             openLabel="Open full-size broker overview capture"
           >
             Broker overview: check the broker connection status, observed message rate, and top topics.
           </EvidenceFigure>
           <EvidenceFigure
             image={mqttUsers}
-            alt="MCM MQTT user directory showing user status and controls to disable an account or reset its password."
+            alt="MCM MQTT user directory: four enabled users, each with buttons for setup, rules, disable, password reset and delete."
             openLabel="Open full-size MQTT user directory capture"
           >
             MQTT user directory: check account status and available controls to disable a user or reset their password.
@@ -134,7 +134,7 @@ const stack = ["Go 1.25", "SQLite", "Mosquitto", "React 19 + Vite 8", "REST + We
       <CautionPanel class="mt-28 sm:mt-36" titleId="production-title" title="Alpha software; review production limits before applying changes.">
         <p>The configuration journey is implemented and verified against a real Mosquitto, but some directives have no dedicated control. Review the deployment requirements before enabling writes on an existing broker.</p>
         <div class="mt-6 flex flex-wrap gap-x-6 gap-y-3 text-sm font-semibold text-enamel">
-          <a class="link" href={`${repoURL}/issues/308`}>Configuration tracker</a>
+          <a class="link" href={`${repoURL}/blob/main/ROADMAP.md`}>Roadmap</a>
           <a class="link" href={`${repoURL}/blob/main/docs/product-scope.md`}>Scope and acceptance criteria</a>
           <a class="link" href={`${repoURL}/blob/main/docs/production.md#current-limitations`}>Production limitations</a>
         </div>

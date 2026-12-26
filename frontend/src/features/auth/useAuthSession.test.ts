@@ -203,26 +203,40 @@ describe('useAuthSession', () => {
     expect(result.current.currentUser).toEqual(sampleUser)
   })
 
-  it('restore network error — triggers logout (token cleared, localStorage cleared)', async () => {
-    localStorageMock.setItem('mcm_admin_token', 'network-error-token')
-
-    // Stub fetch to reject with a network error
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(() => Promise.reject(new Error('Network failure'))),
-    )
+  it.each([
+    ['a network error', () => Promise.reject(new Error('Network failure'))],
+    ['a 503', () => Promise.resolve(new Response('unavailable', { status: 503 }))],
+  ])('restore with %s keeps the session and can be retried', async (_name, failure) => {
+    localStorageMock.setItem('mcm_admin_token', 'still-valid-token')
+    const fetchMock = vi.fn<() => Promise<Response>>(failure)
+    vi.stubGlobal('fetch', fetchMock)
 
     const { result } = renderHook(() => useAuthSession())
 
-    // Restore is in-flight: token set, user null
-    expect(result.current.token).toBe('network-error-token')
-    expect(result.current.isRestoring).toBe(true)
+    await waitFor(() => expect(result.current.restoreFailed).toBe(true))
+    expect(result.current.token).toBe('still-valid-token')
+    expect(window.localStorage.getItem('mcm_admin_token')).toBe('still-valid-token')
 
-    // catch path → handleLogout() → token and localStorage cleared
-    await waitFor(() => expect(result.current.token).toBeNull())
+    fetchMock.mockImplementation(() => Promise.resolve(jsonResponse(sampleUser)))
+    act(() => result.current.retryRestore())
 
-    expect(window.localStorage.getItem('mcm_admin_token')).toBeNull()
-    expect(result.current.currentUser).toBeNull()
+    await waitFor(() => expect(result.current.currentUser).toEqual(sampleUser))
+    expect(result.current.restoreFailed).toBe(false)
+  })
+
+  it('a failed refresh keeps the user already loaded', async () => {
+    localStorageMock.setItem('mcm_admin_token', 'refresh-token')
+    const fetchMock = vi.fn<() => Promise<Response>>(() => Promise.resolve(jsonResponse(sampleUser)))
+    vi.stubGlobal('fetch', fetchMock)
+    const { result } = renderHook(() => useAuthSession())
+    await waitFor(() => expect(result.current.currentUser).toEqual(sampleUser))
+
+    fetchMock.mockImplementation(() => Promise.resolve(new Response(null, { status: 502 })))
+    await act(async () => { result.current.refreshCurrentUser() })
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(result.current.currentUser).toEqual(sampleUser)
+    expect(result.current.token).toBe('refresh-token')
   })
 
   it('restore effect is cancelled on unmount — setCurrentUser not called after unmount', async () => {

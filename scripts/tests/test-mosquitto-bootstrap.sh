@@ -36,15 +36,17 @@ chmod +x "$TMP_DIR/bin/mosquitto_passwd" "$TMP_DIR/bin/mosquitto"
 
 # Run the actual production script with only its filesystem locations and final
 # broker exec redirected into this private fixture. Every replacement is exact.
-python3 - "$BOOTSTRAP" "$TMP_DIR/bootstrap.sh" "$CONFIG_DIR" "$INIT_DIR" "$TMP_DIR/bin/mosquitto" <<'PY'
+LOG_DIR="$TMP_DIR/log"
+python3 - "$BOOTSTRAP" "$TMP_DIR/bootstrap.sh" "$CONFIG_DIR" "$INIT_DIR" "$TMP_DIR/bin/mosquitto" "$LOG_DIR" <<'PY'
 from pathlib import Path
 import sys
-source, destination, config, init, broker = sys.argv[1:]
+source, destination, config, init, broker, log = sys.argv[1:]
 text = Path(source).read_text()
 replacements = {
     'CONFIG_DIR="/mosquitto/config"': f'CONFIG_DIR="{config}"',
     'INIT_DIR="${MOSQUITTO_INIT_DIR:-/mosquitto-init}"': f'INIT_DIR="{init}"',
     'BROKER_BIN="/usr/sbin/mosquitto"': f'BROKER_BIN="{broker}"',
+    'LOG_DIR="/mosquitto/log"': f'LOG_DIR="{log}"',
 }
 for old, new in replacements.items():
     if text.count(old) != 1:
@@ -155,6 +157,37 @@ grep -Fq 'not a regular file' "$TMP_DIR/not-a-file.out" || fail 'bootstrap did n
 rmdir "$CONFIG_DIR/mosquitto.conf"
 [[ ! -e "$marker" ]] || fail 'unusable config path left a success marker'
 pass 'config path that is not a regular file is reported and preserved'
+
+# The log file MCM reads must not grow without limit. The fake broker appends
+# like Mosquitto does, with the file open all the time. It stops right after the
+# file is emptied, so its last line never meets the next check.
+cat > "$TMP_DIR/bin/writing-broker" <<'SH'
+#!/bin/sh
+exec >> "$FIXTURE_LOG"
+i=0
+while [ "$i" -lt 40 ] && ! grep -q "MCM emptied this file" "$FIXTURE_LOG"; do
+    echo "1700000000: line $i of a broker that logs without end"
+    i=$((i + 1))
+    sleep 0.1
+done
+echo "1700000000: last line"
+SH
+chmod +x "$TMP_DIR/bin/writing-broker"
+run_writing_broker() {
+    : > "$LOG_DIR/mosquitto.log"
+    FIXTURE_LOG="$LOG_DIR/mosquitto.log" PATH="$TMP_DIR/bin:/usr/bin:/bin" \
+        MCM_BROKER_LAUNCHER="$TMP_DIR/bin/writing-broker" MCM_BROKER_LOG_CHECK_SECONDS=1 \
+        MCM_BROKER_LOG_MAX_BYTES="$1" "$TMP_DIR/bootstrap.sh" >/dev/null
+}
+run_writing_broker 500 || fail 'bootstrap failed with a log limit'
+grep -Eq '^[0-9]+: MCM emptied this file at [0-9]+ bytes' <<<"$(head -n 1 "$LOG_DIR/mosquitto.log")" || fail 'the log file was not emptied at its limit'
+grep -Fq 'last line' "$LOG_DIR/mosquitto.log" || fail 'the broker stopped logging after the file was emptied'
+grep -Fq 'line 0 ' "$LOG_DIR/mosquitto.log" && fail 'the emptied log file kept its old lines'
+run_writing_broker 0 || fail 'bootstrap failed with the log limit off'
+[[ "$(wc -l < "$LOG_DIR/mosquitto.log")" == 41 ]] || fail 'a limit of 0 did not leave the log file alone'
+if run_writing_broker 10m 2>"$TMP_DIR/limit.out"; then fail 'bootstrap accepted a limit that is not a number'; fi
+grep -Fq 'MCM_BROKER_LOG_MAX_BYTES' "$TMP_DIR/limit.out" || fail 'bootstrap did not name the invalid limit'
+pass 'the broker log file is emptied at its limit and the broker keeps logging'
 
 rm -f "$marker" "$CONFIG_DIR/mosquitto.conf"
 rm "$INIT_DIR/mosquitto.conf"

@@ -30,7 +30,7 @@ Self-hosted deployments: a Go application image with its embedded React UI plus 
 
 Available today: MQTT users and basic ACLs with review and apply; MQTT listeners and broker TLS material; general settings forms; bridges; plugins including Dynamic Security; an advanced root `mosquitto.conf` editor; operator accounts, roles, MFA and audit; observed traffic; configuration recovery.
 
-Constraints that must stay visible: SQLite is the only implemented persistence backend (a `postgres` value is accepted in config for forward-compatibility but aborts at boot — ADR-0008, issue #307); apply requires recent MFA; observed traffic is not a complete client inventory; Sparkplug B and JSON Schema diagnostics never filter or reject broker traffic; backup/restore has known gaps (issue #295); the project is alpha and the graphical configuration MVP is not complete (epic #308).
+Constraints that must stay visible: SQLite is the only implemented persistence backend (a `postgres` value is accepted in config for forward-compatibility but aborts at boot — ADR-0008, issue #307); apply requires recent MFA; observed traffic is not a complete client inventory; Sparkplug B and JSON Schema diagnostics never filter or reject broker traffic; backup is a script the operator runs, and the broker persistence data is opt-in; the project is alpha: the core configuration journey (import, edit, validate, review, apply, verify, recover) is delivered and tested against a real Mosquitto, but coverage is not complete (five directives per version, included files and some native ACL rules have no graphical control).
 
 ## Brand Commitments
 

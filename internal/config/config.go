@@ -55,6 +55,9 @@ type Config struct {
 	Metrics   MetricsConfig   `yaml:"metrics"`
 	Alerting  AlertingConfig  `yaml:"alerting"`
 	Logging   LoggingConfig   `yaml:"logging"`
+	// Warnings are problems found while loading that do not prevent MCM from
+	// starting, such as options that no longer exist. Run logs them.
+	Warnings []string `yaml:"-"`
 }
 
 // CORSConfig controls cross-origin resource sharing for the API.
@@ -118,12 +121,6 @@ type BootstrapAdminConfig struct {
 type LoginLockoutConfig struct {
 	Window      string `yaml:"window"`
 	MaxAttempts int    `yaml:"max_attempts"`
-	// Cooldown is how long the source remains locked out after the
-	// rolling window expires, before retry is allowed. Go duration.
-	// Default "15m". Forward-compatible — the runtime currently keys
-	// off Window+MaxAttempts; Cooldown is exposed via env var so the
-	// contract documented in issue #279 is real today.
-	Cooldown string `yaml:"cooldown"`
 }
 
 // MosquittoConfig controls MQTT broker connectivity.
@@ -146,9 +143,6 @@ type MosquittoConfig struct {
 	// must point at the same volume as ConfigDir. Empty means the broker
 	// default ("/mosquitto/config").
 	BrokerConfigDir string `yaml:"broker_config_dir"`
-	// DataDir is the broker's persistent data directory (retained
-	// messages, persistence file). Empty means broker default.
-	DataDir string `yaml:"data_dir"`
 	// ComposePath is the Docker Compose file used to discover broker host ports.
 	// Empty disables Compose port discovery.
 	ComposePath string `yaml:"compose_path"`
@@ -192,10 +186,6 @@ type DeployConfig struct {
 	// environment binding or the YAML field mosquitto.deploy.restart_command.
 	RestartCommand     []string      `yaml:"restart_command"`
 	HealthcheckTimeout time.Duration `yaml:"healthcheck_timeout"`
-	// Workdir is the working directory the deploy service switches into
-	// before writing passwd/acl files. Empty leaves the deploy service
-	// in its default working directory.
-	Workdir string `yaml:"workdir"`
 }
 
 // MosquittoTLSConfig controls MQTT TLS connectivity.
@@ -220,11 +210,6 @@ type AlertingConfig struct {
 	EndpointURL   string `yaml:"endpoint_url"`
 	Timeout       string `yaml:"timeout"`
 	SigningSecret string `yaml:"signing_secret"`
-	// Cooldown is the minimum interval between repeated alerts of the
-	// same class. Go duration. Default "5m". Forward-compatible — the
-	// alerter currently sends every event; Cooldown is exposed via env
-	// var so the contract documented in issue #279 is real today.
-	Cooldown string `yaml:"cooldown"`
 }
 
 // LoggingConfig controls log verbosity and output format.
@@ -254,7 +239,8 @@ func Default() Config {
 			},
 		},
 		Database: DatabaseConfig{
-			Path: "/var/lib/mcm/mcm.db",
+			Backend: "sqlite",
+			Path:    "/var/lib/mcm/mcm.db",
 		},
 		Auth: AuthConfig{
 			// JWTSecret is left empty for Load() to generate and persist.
@@ -268,13 +254,14 @@ func Default() Config {
 			LoginLockout: LoginLockoutConfig{
 				Window:      "15m",
 				MaxAttempts: 6,
-				Cooldown:    "15m",
 			},
 		},
 		Mosquitto: MosquittoConfig{
-			Host:           "mosquitto",
-			Port:           1883,
-			ComposeService: "mosquitto",
+			Host:                "mosquitto",
+			Port:                1883,
+			ComposeService:      "mosquitto",
+			Deploy:              DeployConfig{HealthcheckTimeout: 5 * time.Second},
+			SparkplugMaxMetrics: 50,
 			TLS: MosquittoTLSConfig{
 				Enabled:            false,
 				InsecureSkipVerify: false,
@@ -286,9 +273,8 @@ func Default() Config {
 			SecurityRetention: "2160h",
 		},
 		Alerting: AlertingConfig{
-			Enabled:  false,
-			Timeout:  "5s",
-			Cooldown: "5m",
+			Enabled: false,
+			Timeout: "5s",
 		},
 		Logging: LoggingConfig{
 			Level:  "info",
@@ -487,6 +473,7 @@ func Load(path string) (Config, error) {
 
 // Parse decodes and validates configuration YAML.
 func Parse(data []byte) (Config, error) {
+	data, warnings := dropRetiredYAML(data)
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 
@@ -494,6 +481,7 @@ func Parse(data []byte) (Config, error) {
 	if err := dec.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config YAML: %w", err)
 	}
+	cfg.Warnings = warnings
 
 	if cfg.Metrics.BrokerRetention == "" {
 		cfg.Metrics.BrokerRetention = Default().Metrics.BrokerRetention

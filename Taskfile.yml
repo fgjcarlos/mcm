@@ -157,7 +157,7 @@ tasks:
       - gofmt -l -w .
 
   docs:gen:
-    desc: Regenerate internal/config/env_table.md from the canonical env-binding table
+    desc: Regenerate docs/environment.md and the support matrix from the canonical env-binding table
     cmds:
       - go run ./scripts/gen-env-table
       - go run ./scripts/gen-support-matrix

@@ -52,6 +52,9 @@ services:
       MCM_DEV_BROKER_PASSWORD: ${MCM_MOSQUITTO_PASSWORD:?required}
       MCM_BROKER_LAUNCHER: /mosquitto-init/broker-supervisor.sh
       MCM_BROKER_CONTROL_DIR: /mosquitto/control
+      # The log file MCM reads is emptied at this size; the same lines are in
+      # the container log, which rotates below.
+      MCM_BROKER_LOG_MAX_BYTES: ${MCM_BROKER_LOG_MAX_BYTES:-10485760}
     # The bootstrap starts as root to hand the volumes to the broker user and
     # then drops to it: it needs these capabilities and no other.
     cap_drop: [ALL]

@@ -396,3 +396,31 @@ func startMQTTTestBroker(t *testing.T, connack []byte) net.Listener {
 
 	return listener
 }
+
+// A broker that accepts the connection and never answers must be reported
+// with a reason: a pending token has no error of its own.
+func TestVerifyActiveSaysWhyWhenTheBrokerDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	host, port := splitHostPort(t, listener.Addr().String())
+
+	result := VerifyActive(context.Background(), VerifyActiveOptions{
+		Config:           cfgWithCreds(host, port, "", ""),
+		Username:         "alice",
+		Password:         "test-pass-alice",
+		AllowedTopic:     "sensors/temperature",
+		DialTimeout:      300 * time.Millisecond,
+		RoundTripTimeout: 300 * time.Millisecond,
+		SubTimeout:       300 * time.Millisecond,
+	})
+	if result.OK {
+		t.Fatal("VerifyActive OK=true against a broker that does not answer")
+	}
+	if strings.Contains(result.Message, "<nil>") || !strings.Contains(result.Message, "no answer from the broker within 300ms") {
+		t.Errorf("Message does not say why: %s", result.Message)
+	}
+}

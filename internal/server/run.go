@@ -324,6 +324,9 @@ func Run(ctx context.Context, cfg config.Config) error {
 		return fmt.Errorf("build logger: %w", err)
 	}
 	slog.SetDefault(logger)
+	for _, warning := range cfg.Warnings {
+		logger.Warn("configuration: " + warning)
+	}
 
 	store, err := openConfiguredStorage(cfg.Database)
 	if err != nil {

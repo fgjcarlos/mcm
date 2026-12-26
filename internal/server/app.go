@@ -550,6 +550,10 @@ func (a *App) Handler() http.Handler {
 		mux.Handle("POST /api/v1/broker/dynsec/adopt", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(dsAPI.handleAdopt))))
 	}
 	mux.Handle("GET /api/v1/settings", a.requireRole(auth.RoleAdmin, http.HandlerFunc(a.handleSettings)))
+	// Without this route the SPA fallback below answers an unknown API path
+	// (or a known one with the wrong method) with 200 and index.html, which
+	// hides a broken call from the client.
+	mux.HandleFunc("/api/", handleUnknownAPIRoute)
 	if a.frontendFS != nil {
 		mux.Handle("/", spaHandler(a.frontendFS))
 	}
@@ -1591,6 +1595,10 @@ func toAdminUserResponse(user storage.AdminUser) adminUserResponse {
 		CreatedAt:  user.CreatedAt,
 		UpdatedAt:  user.UpdatedAt,
 	}
+}
+
+func handleUnknownAPIRoute(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown API route: " + r.Method + " " + r.URL.Path})
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
