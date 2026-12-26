@@ -6,7 +6,7 @@ This guide covers running MCM in production behind a reverse proxy with TLS term
 > image tag, watch releases, and keep an upgrade window ready. The project
 > status is documented in the top-level [README](../README.md#project-status).
 
-Every `MCM_*` environment variable mentioned below is enforced by the strict table-driven parser in [`internal/config/env_bindings.go`](../internal/config/env_bindings.go). A typo in a name or a malformed value aborts startup with an actionable error — there are no silent fallbacks to YAML or defaults. The full canonical list (with defaults and notes) lives in the [Configuration section of the README](../README.md#configuration).
+The `MCM_*` variables of MCM are listed in [docs/environment.md](./environment.md). An unknown name or a malformed value aborts startup with an actionable error — there are no silent fallbacks to YAML or defaults.
 
 ---
 
@@ -79,6 +79,7 @@ docker compose up -d
 | `MCM_PUBLISH_PORT` | `8080` | Loopback port of the MCM panel and API. |
 | `MCM_BROKER_TLS_PORT` | `8883` | Public port of the MQTT TLS listener. |
 | `MCM_SUBNET` | `172.31.213.0/28` | Private network of the stack. Change it if the host already uses it. |
+| `MCM_BROKER_LOG_MAX_BYTES` | `10485760` | Size at which the [broker log file](#the-broker-log-file) is emptied; `0` turns the limit off. |
 
 To change the broker password of MCM, change `MCM_MOSQUITTO_PASSWORD` in `.env`,
 recreate the containers and apply a deployment from the panel: MCM cannot
@@ -224,90 +225,27 @@ production values come from the deployment platform.
 
 ### Production env-var reference
 
-Every variable below is enforced by the strict parser (issue #279): a
-typo in a name aborts startup with `unknown env var ...`; a malformed
-value aborts with `invalid env var ...`. The YAML file is loaded first,
-then the env vars override it field-by-field.
+[docs/environment.md](./environment.md) lists every variable with its default.
+What matters in production, beyond the secrets above:
 
-#### Listener
-
-- `MCM_HTTP_BIND_ADDRESS` (default `0.0.0.0`) — keep the default in a
-  container and publish the port on the loopback interface; bind to
-  `127.0.0.1` when MCM runs directly on the host.
-- `MCM_HTTP_PORT` (default `8080`) — exposed on the loopback interface.
-- `MCM_HTTP_TRUSTED_PROXIES` — comma-separated IP/CIDR list of proxies
-  whose `X-Forwarded-For` / `X-Real-IP` headers MCM honors. Empty
-  (default) trusts no proxy and the direct peer is always used as the
-  client IP.
-- `MCM_HTTP_CORS_ALLOWED_ORIGINS` — comma-separated exact origins
-  permitted to make cross-origin requests. Empty = same-origin only.
-
-#### TLS (only when terminating TLS at MCM directly)
-
-- `MCM_HTTP_TLS_ENABLED` (default `false`) — leave off when terminating
-  TLS at the proxy.
-- `MCM_HTTP_TLS_CERT_FILE` — PEM-encoded server certificate path.
-- `MCM_HTTP_TLS_KEY_FILE` — PEM-encoded server private key path.
-- `MCM_HTTP_TLS_MIN_VERSION` (default `1.2`) — `"1.2"` or `"1.3"`.
-- `MCM_HTTP_TLS_CLIENT_CA_FILE` — CA bundle for client cert verification.
-- `MCM_HTTP_TLS_REQUIRE_CLIENT_CERT` (default `false`) — enable for mTLS.
-
-#### Database
-
-- `MCM_DATABASE_BACKEND` (default `sqlite`) — only `"sqlite"` is implemented. Selecting `"postgres"` aborts startup.
-- `MCM_DATABASE_PATH` (default `/var/lib/mcm/mcm.db`) — SQLite path; parent
-  dir must be writable.
-- `MCM_DATABASE_DSN` — reserved for an unimplemented backend; not usable in this release.
-
-#### Auth
-
-- `MCM_AUTH_JWT_SECRET` — see [§3 Secrets management](#3-secrets-management).
-- `MCM_SETUP_TOKEN` — required for interactive first-admin setup; supply through a secret store before exposing the instance. Unset means setup remains unavailable.
-- `MCM_AUTH_TOKEN_TTL` (default `24h`) — JWT lifetime.
-- `MCM_AUTH_LOGIN_LOCKOUT_WINDOW` (default `15m`) — sliding window for
-  failed-login counting.
-- `MCM_AUTH_LOGIN_LOCKOUT_MAX_ATTEMPTS` (default `6`) — lockout threshold.
-- `MCM_AUTH_LOGIN_LOCKOUT_COOLDOWN` (default `15m`) — how long the source
-  remains blocked after the window expires.
-- `MCM_BOOTSTRAP_ADMIN_USERNAME`, `MCM_BOOTSTRAP_ADMIN_PASSWORD` — see
-  [§3 Secrets management](#3-secrets-management).
-
-#### Mosquitto broker connection
-
-- `MCM_MOSQUITTO_HOST` (default `mosquitto`) — broker hostname.
-- `MCM_MOSQUITTO_PORT` (default `1883`, use `8883` for TLS) — broker port.
-- `MCM_MOSQUITTO_USERNAME` / `MCM_MOSQUITTO_PASSWORD` — broker service user
-  (production reads from a secret manager).
-- `MCM_MOSQUITTO_TLS_ENABLED` (default `false`) — connect over TLS.
-- `MCM_MOSQUITTO_TLS_CA_CERT_FILE`, `MCM_MOSQUITTO_TLS_CLIENT_CERT_FILE`,
-  `MCM_MOSQUITTO_TLS_CLIENT_KEY_FILE` — required when TLS is enabled.
-- `MCM_MOSQUITTO_TLS_INSECURE_SKIP_VERIFY` (default `false`) — never
-  enable in production.
-- `MCM_MOSQUITTO_CONFIG_DIR`, `MCM_MOSQUITTO_DATA_DIR` — broker
-  configuration and persistent data directories.
-- `MCM_MOSQUITTO_BROKER_CONFIG_DIR` (default `/mosquitto/config`) —
-  broker-side path of the configuration directory that holds the broker
-  certificate material. It must point at the same volume as
-  `MCM_MOSQUITTO_CONFIG_DIR` under a different mount. The certificate
-  surface stays disabled while `MCM_MOSQUITTO_CONFIG_DIR` is unset; see
+- **Listener:** publish the MCM port on the loopback interface and set
+  `MCM_HTTP_TRUSTED_PROXIES` to the address of your proxy. Set the
+  `MCM_HTTP_TLS_*` variables only when MCM terminates TLS itself.
+- **Broker connection:** over an untrusted network set
+  `MCM_MOSQUITTO_TLS_ENABLED=true` with the CA, the client certificate and its
+  key, and never `MCM_MOSQUITTO_TLS_INSECURE_SKIP_VERIFY`.
+- **Certificates of the broker:** `MCM_MOSQUITTO_CONFIG_DIR` and
+  `MCM_MOSQUITTO_BROKER_CONFIG_DIR` are the same volume seen from each
+  container; see
   [the broker TLS guide](../deploy/mosquitto/README.md#managing-the-broker-tls-material-from-mcm).
+- **Alerts:** `MCM_ALERTING_ENABLED=true` needs `MCM_ALERTING_ENDPOINT_URL`;
+  set `MCM_ALERTING_SIGNING_SECRET` so that the receiver can verify the sender.
 
 #### Mosquitto deploy (write passwd/acl + reload)
 
-- `MCM_MOSQUITTO_DEPLOY_MODE` — `""` (disabled), `"file"` (production),
-  or `"docker"` (dev compose).
-- `MCM_MOSQUITTO_DEPLOY_ACL_PATH` — on-disk ACL file path.
-- `MCM_MOSQUITTO_DEPLOY_PASSWD_PATH` — on-disk passwd file path.
-- `MCM_MOSQUITTO_DEPLOY_CONTAINER_NAME` — required when mode is `"docker"`.
-- `MCM_MOSQUITTO_DEPLOY_RELOAD_STRATEGY` (default `""`) — `"sighup"`.
-- `MCM_MOSQUITTO_DEPLOY_RELOAD_COMMAND` (default unset) — whitespace-
-  separated command + argv that MCM invokes after a successful deploy
-  write. Takes precedence over `reload_strategy=sighup` and `pid_path`
-  when set. Example: `"systemctl reload mosquitto.service"`. Required for
-  production deployments that do NOT mount the Docker socket into MCM
-  (issue #294).
-- `MCM_MOSQUITTO_DEPLOY_HEALTHCHECK_TIMEOUT` (default `5s`) — broker
-  healthcheck wait after reload.
+A production deployment sets `MCM_MOSQUITTO_DEPLOY_MODE=file`, the two file
+paths (`MCM_MOSQUITTO_DEPLOY_ACL_PATH`, `MCM_MOSQUITTO_DEPLOY_PASSWD_PATH`), a
+reload command and a restart command.
 
 The production Compose stack sets all of these. The rest of this section is
 for a broker you run yourself.
@@ -383,29 +321,6 @@ is not writable, the apply fails. To satisfy this in production:
 - Do NOT use `chmod 777`: any process that sees the directory could then
   replace the files the broker reads. MCM warns about it at startup.
 
-
-#### Retention
-
-- `MCM_METRICS_BROKER_RETENTION` (default `168h`, 7d).
-- `MCM_METRICS_AUDIT_RETENTION` (default `2160h`, 90d).
-- `MCM_METRICS_SECURITY_RETENTION` (default `2160h`, 90d).
-
-#### Alerting
-
-- `MCM_ALERTING_ENABLED` (default `false`).
-- `MCM_ALERTING_ENDPOINT_URL` — webhook URL (required when enabled).
-- `MCM_ALERTING_TIMEOUT` (default `5s`) — per-POST timeout.
-- `MCM_ALERTING_SIGNING_SECRET` — HMAC-SHA256 secret for the
-  `X-MCM-Signature` header.
-- `MCM_ALERTING_COOLDOWN` (default `5m`) — minimum interval between
-  repeated alerts of the same class.
-
-#### Logging
-
-- `MCM_LOG_LEVEL` (default `info`) — `debug`, `info`, `warn`, `error`.
-- `MCM_LOG_FORMAT` (default `json`) — `json` (recommended for SIEM) or
-  `text`.
-
 ---
 
 ## 4. Operating the stack
@@ -430,6 +345,24 @@ broker disconnects are reported here without implying the MCM process
 should be restarted).
 
 ---
+
+### The broker log file
+
+MCM reads the Logs view and the diagnostics from the log file of Mosquitto
+(`MCM_MOSQUITTO_LOG_PATH`), and Mosquitto never rotates it. The bundled stacks
+limit it: when `/mosquitto/log/mosquitto.log` passes 10 MiB, the broker
+container empties it. MCM notices and goes on reading, and the entries it had
+already read stay in the Logs view. The same lines go to the container log,
+which Docker rotates in the production stack (5 files of 10 MB):
+
+```bash
+docker compose logs mosquitto
+```
+
+Set `MCM_BROKER_LOG_MAX_BYTES` in `.env` to change the limit, or to `0` to turn
+it off. It covers that path only: if you add another `log_dest file`, rotate it
+yourself. For a broker you run yourself, use `logrotate` with `copytruncate`,
+which needs no signal to Mosquitto; MCM follows it.
 
 ## 5. Upgrades
 
@@ -745,9 +678,8 @@ Recommended alerts:
 - [ ] Either `MCM_SETUP_TOKEN` is set through the deployment secret store for interactive first-admin setup, or both `MCM_BOOTSTRAP_ADMIN_USERNAME` and `MCM_BOOTSTRAP_ADMIN_PASSWORD` are explicitly set for automated provisioning.
 - [ ] `MCM_AUTH_TOKEN_TTL` is pinned to your session policy (default
       `24h`).
-- [ ] `MCM_AUTH_LOGIN_LOCKOUT_WINDOW`, `MCM_AUTH_LOGIN_LOCKOUT_MAX_ATTEMPTS`,
-      and `MCM_AUTH_LOGIN_LOCKOUT_COOLDOWN` are tuned to your threat model
-      (defaults `15m` / `6` / `15m`).
+- [ ] `MCM_AUTH_LOGIN_LOCKOUT_WINDOW` and `MCM_AUTH_LOGIN_LOCKOUT_MAX_ATTEMPTS`
+      are tuned to your threat model (defaults `15m` / `6`).
 - [ ] MCM is reachable on `127.0.0.1` or a private interface only (the
       published port of a container, `MCM_HTTP_BIND_ADDRESS` otherwise); a
       reverse proxy owns the public address.

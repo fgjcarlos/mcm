@@ -68,139 +68,20 @@ Open <http://localhost:8080>, choose a username and password, and enter the setu
 
 ## Configuration
 
-MCM is configured through `MCM_*` environment variables. A YAML file can be mounted for non-secret defaults via `MCM_CONFIG_FILE`; env vars override every field the YAML sets. Every variable below is enforced by `internal/config/env_bindings.go` — a typo in a name or a malformed value aborts startup with an actionable error (see issue #279 for the strict-parsing contract).
+MCM is configured through `MCM_*` environment variables; a YAML file can supply the non-secret ones through `MCM_CONFIG_FILE`. **[docs/environment.md](./docs/environment.md) lists every variable** with its YAML path, default and meaning. It is generated from the table the parser uses, so an unknown name or a malformed value stops MCM at startup with an error that names it.
 
-### HTTP listener
+The ones most deployments set:
 
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `MCM_HTTP_BIND_ADDRESS` | `0.0.0.0` | Interface the HTTP API binds to. Loopback/private in production (proxy owns the public address). |
-| `MCM_HTTP_PORT` | `8080` | TCP port for the HTTP API. 1..65535. |
-| `MCM_HTTP_TRUSTED_PROXIES` | *(unset)* | Comma-separated IP/CIDR list. MCM honors `X-Forwarded-For` / `X-Real-IP` from peers in this list. Empty (default) trusts no proxy. |
-| `MCM_HTTP_CORS_ALLOWED_ORIGINS` | *(unset)* | Comma-separated exact origins (scheme://host[:port]) permitted to make cross-origin requests. Empty = same-origin only. |
-
-### HTTP TLS / mTLS
-
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `MCM_HTTP_TLS_ENABLED` | `false` | Serve HTTPS directly from MCM. Off (default) means terminate TLS at the proxy. |
-| `MCM_HTTP_TLS_CERT_FILE` | *(unset)* | Path to PEM-encoded server certificate. Required when `MCM_HTTP_TLS_ENABLED=true`. |
-| `MCM_HTTP_TLS_KEY_FILE` | *(unset)* | Path to PEM-encoded server private key. Required when `MCM_HTTP_TLS_ENABLED=true`. |
-| `MCM_HTTP_TLS_MIN_VERSION` | `1.2` | `"1.2"` or `"1.3"`. |
-| `MCM_HTTP_TLS_CLIENT_CA_FILE` | *(unset)* | Path to PEM-encoded CA bundle for mTLS client cert verification. Required when `MCM_HTTP_TLS_REQUIRE_CLIENT_CERT=true`. |
-| `MCM_HTTP_TLS_REQUIRE_CLIENT_CERT` | `false` | Enforce mTLS: every request must present a client certificate signed by `MCM_HTTP_TLS_CLIENT_CA_FILE`. |
-
-### Database
-
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `MCM_DATABASE_BACKEND` | `sqlite` | Only `"sqlite"` is implemented. Selecting `"postgres"` aborts startup. |
-| `MCM_DATABASE_PATH` | `/var/lib/mcm/mcm.db` | SQLite file path. Parent dir must be writable so the JWT-secret bootstrap can persist. |
-| `MCM_DATABASE_DSN` | *(unset)* | Reserved for an unimplemented Postgres backend; not usable in this release. |
-
-### Auth
-
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `MCM_AUTH_JWT_SECRET` | *(auto-generated)* | 64-hex-char random secret persisted to `<db dir>/.bootstrap.json` (mode 0600). Set explicitly to control across restarts. |
-| `MCM_AUTH_TOKEN_TTL` | `24h` | Go duration (e.g. `"24h"`, `"30m"`). |
-| `MCM_SETUP_TOKEN` | *(unset)* | Required for interactive first-admin setup; configure it before claiming a new instance. |
-| `MCM_BOOTSTRAP_ADMIN_USERNAME` | *(unset)* | Optional explicit username for automated first-admin provisioning. |
-| `MCM_BOOTSTRAP_ADMIN_PASSWORD` | *(unset)* | Optional explicit password for automated first-admin provisioning (>=8 chars, non-trivial). |
-| `MCM_AUTH_LOGIN_LOCKOUT_WINDOW` | `15m` | Sliding window for failed-login counting. Go duration. |
-| `MCM_AUTH_LOGIN_LOCKOUT_MAX_ATTEMPTS` | `6` | Maximum failed logins within window before the source is locked out. `>=1`. |
-| `MCM_AUTH_LOGIN_LOCKOUT_COOLDOWN` | `15m` | How long a source remains blocked after the lockout window expires. Go duration. |
-
-### Mosquitto broker connection
-
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `MCM_MOSQUITTO_HOST` | `mosquitto` | Broker hostname or IP. Default matches the bundled compose service. |
-| `MCM_MOSQUITTO_PORT` | `1883` | Broker TCP port. 1..65535. Use `8883` for TLS. |
-| `MCM_MOSQUITTO_USERNAME` | *(unset)* | Broker service user. Both `_USERNAME` and `_PASSWORD` must be set or both empty. The dev `docker-compose.yml` sets `admin` to match the Mosquitto bootstrap script. |
-| `MCM_MOSQUITTO_PASSWORD` | *(unset)* | Broker service user password. Read from a secret manager in production. The dev `docker-compose.yml` hardcodes `mcm-dev-broker-password`; never reuse it outside dev. |
-| `MCM_MOSQUITTO_CONFIG_DIR` | *(unset)* | Directory containing the Mosquitto configuration. |
-| `MCM_MOSQUITTO_BROKER_CONFIG_DIR` | *(unset)* | Broker-side path of the configuration directory that holds the broker certificate material. It must point at the same volume as `MCM_MOSQUITTO_CONFIG_DIR`. |
-| `MCM_MOSQUITTO_DATA_DIR` | *(unset)* | Directory for Mosquitto persistent data (retained messages, persistence file). |
-| `MCM_MOSQUITTO_LOG_PATH` | *(unset)* | Path to Mosquitto's broker log file. Empty (default) disables broker log ingestion. |
-
-### Mosquitto TLS
-
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `MCM_MOSQUITTO_TLS_ENABLED` | `false` | Connect to the broker over TLS (typically port 8883). |
-| `MCM_MOSQUITTO_TLS_CA_CERT_FILE` | *(unset)* | Path to PEM-encoded CA bundle used to verify the broker certificate. Required when `MCM_MOSQUITTO_TLS_ENABLED=true`. |
-| `MCM_MOSQUITTO_TLS_CLIENT_CERT_FILE` | *(unset)* | Path to PEM-encoded client certificate for mTLS to the broker. Required when `MCM_MOSQUITTO_TLS_ENABLED=true`. |
-| `MCM_MOSQUITTO_TLS_CLIENT_KEY_FILE` | *(unset)* | Path to PEM-encoded client private key for mTLS to the broker. Required when `MCM_MOSQUITTO_TLS_ENABLED=true`. |
-| `MCM_MOSQUITTO_TLS_INSECURE_SKIP_VERIFY` | `false` | Skip broker certificate verification. DEV-ONLY escape hatch for self-signed testing; never enable in production. |
+- `MCM_AUTH_JWT_SECRET` and `MCM_SETUP_TOKEN`: the session secret and the token that authorizes the first administrator.
+- `MCM_MOSQUITTO_HOST`, `MCM_MOSQUITTO_USERNAME` and `MCM_MOSQUITTO_PASSWORD`: how MCM connects to the broker. The development stack sets fixed credentials in `docker-compose.yml`; never reuse them elsewhere.
+- `MCM_MOSQUITTO_DEPLOY_*`: where MCM writes the broker files and how it reloads and restarts Mosquitto. The [production guide](./docs/production.md#mosquitto-deploy-write-passwdacl--reload) explains the choices.
+- `MCM_HTTP_TRUSTED_PROXIES`: the reverse proxy whose client address MCM believes.
 
 ### Broker certificate profiles
 
 MCM manages the certificate the broker serves to its own clients. The CA, the certificate, the key and the optional chain are uploaded as an immutable revision, activated atomically, verified against the live broker and rotated without rewriting `mosquitto.conf`. A listener is bound to a profile through its `tls_profile` field, with `options.require_certificate: true` for mutual TLS.
 
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `MCM_MOSQUITTO_CONFIG_DIR` | *(unset)* | Directory MCM writes the certificate material into. The certificate surface stays disabled while it is unset. |
-| `MCM_MOSQUITTO_BROKER_CONFIG_DIR` | `/mosquitto/config` | Path the **broker** uses for the same directory. It must be the same volume as `MCM_MOSQUITTO_CONFIG_DIR` under the broker's mount. |
-
 The private key is write-only: it never appears in an API response, in a preview, in a rendered configuration or in the MCM logs. Rotation, recovery, expiry handling and the production checklist are documented in [deploy/mosquitto/README.md](./deploy/mosquitto/README.md#managing-the-broker-tls-material-from-mcm).
-
-### Mosquitto deploy (file / docker)
-
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `MCM_MOSQUITTO_DEPLOY_MODE` | *(unset)* | `""` (disabled), `"file"` (write passwd/acl on disk + SIGHUP), or `"docker"` (write files + `docker exec`). |
-| `MCM_MOSQUITTO_DEPLOY_ACL_PATH` | *(unset)* | On-disk path for the rendered ACL file. Required when `deploy.mode` is `"file"` or `"docker"`. |
-| `MCM_MOSQUITTO_DEPLOY_PASSWD_PATH` | *(unset)* | On-disk path for the rendered passwd file. Required when `deploy.mode` is `"file"` or `"docker"`. |
-| `MCM_MOSQUITTO_DEPLOY_PID_PATH` | *(unset)* | Path to the broker's PID file. Optional. |
-| `MCM_MOSQUITTO_DEPLOY_CONTAINER_NAME` | *(unset)* | Mosquitto container name for the `"docker"` deploy strategy (used by `docker exec kill -HUP 1`). |
-| `MCM_MOSQUITTO_DEPLOY_RELOAD_STRATEGY` | *(unset)* | `""` or `"sighup"` (the only supported strategy right now). |
-| `MCM_MOSQUITTO_DEPLOY_RELOAD_COMMAND` | *(unset)* | Whitespace-separated command + argv invoked after a successful deploy write. Issue #294 production reload mechanism. Example: `"systemctl reload mosquitto.service"`. Takes precedence over `reload_strategy=sighup` and `pid_path` when set. |
-| `MCM_MOSQUITTO_DEPLOY_RESTART_COMMAND` | *(unset)* | Whitespace-separated command + argv invoked when a change needs a broker RESTART (a bridge, a plugin, the dynamic security plugin — Mosquitto reads them only at start-up). Separate from the reload command on purpose: a reload does not restart the broker. Example: `"systemctl restart mosquitto.service"`. Unset means the deployment cannot restart the broker and a change that needs one is refused or stays `pending_activation` instead of being reported active. |
-| `MCM_MOSQUITTO_DEPLOY_HEALTHCHECK_TIMEOUT` | `5s` | Max time the deploy service waits for the broker to come back healthy after a reload. Go duration. |
-| `MCM_MOSQUITTO_DEPLOY_WORKDIR` | *(unset)* | Working directory for the deploy service when writing passwd/acl files. |
-| `MCM_MOSQUITTO_COMPOSE_PATH` | *(unset)* | Path to the `docker-compose.yml` that lists the broker's published ports. With a deploy mode set, MCM also restarts the broker through it for listener and certificate changes. When unset, listener port validation against docker-compose is disabled and the restart uses the deploy mode's own mechanism. |
-| `MCM_MOSQUITTO_COMPOSE_SERVICE` | `mosquitto` | Service name inside `docker-compose.yml` whose `ports:` mapping is inspected. Used by listener port validation (issue #299). |
-
-### Mosquitto Sparkplug tuning
-
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `MCM_MOSQUITTO_SPARKPLUG_PAYLOAD_DECODE` | `false` | Decode Sparkplug B payloads into typed metrics on the broker events stream. |
-| `MCM_MOSQUITTO_SPARKPLUG_MAX_METRICS` | `50` | Cap on the number of metrics kept per Sparkplug payload (defends against unbounded payloads). `>=1`. |
-
-### Metrics / event retention
-
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `MCM_METRICS_BROKER_RETENTION` | `168h` | How long broker events are persisted. Go duration. Default 7d. |
-| `MCM_METRICS_AUDIT_RETENTION` | `2160h` | How long audit events are persisted. Go duration. Default 90d. |
-| `MCM_METRICS_SECURITY_RETENTION` | `2160h` | How long security events are persisted. Go duration. Default 90d. |
-
-### Alerting (outbound operational webhooks)
-
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `MCM_ALERTING_ENABLED` | `false` | Send operational alerts to the configured webhook endpoint. |
-| `MCM_ALERTING_ENDPOINT_URL` | *(unset)* | Webhook URL to receive operational alerts. Required when `MCM_ALERTING_ENABLED=true`. |
-| `MCM_ALERTING_TIMEOUT` | `5s` | Timeout for individual webhook POSTs. Go duration. |
-| `MCM_ALERTING_SIGNING_SECRET` | *(unset)* | HMAC-SHA256 secret used to sign the `X-MCM-Signature` header on outbound alerts. |
-| `MCM_ALERTING_COOLDOWN` | `5m` | Minimum interval between repeated alerts of the same class. Go duration. |
-
-### Logging
-
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `MCM_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. |
-| `MCM_LOG_FORMAT` | `json` | `json` (default, recommended for production / SIEM) or `text`. |
-
-### Other
-
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `MCM_CONFIG_FILE` | *(unset)* | Optional YAML file loaded before env overrides. Not part of the strict-parser table; missing file is an error. |
-
-Full field documentation lives at the top of [`internal/config/config.go`](./internal/config/config.go). The canonical table (and the test that guards it) is in [`internal/config/env_bindings.go`](./internal/config/env_bindings.go).
 
 ---
 

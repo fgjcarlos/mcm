@@ -4,31 +4,33 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // envBinding is one row of the canonical MCM_* environment variable table.
 //
 // The table is the SINGLE source of truth for env-var parsing: applyEnvOverrides
-// walks it on every Load/Parse, and EnvBindingsMarkdown renders it into the
-// README/production docs. Adding a new MCM_* var means adding one entry here;
+// walks it on every Load/Parse, and EnvBindingsMarkdown renders it into
+// docs/environment.md, which the README and the production guide link to. Adding a new MCM_* var means adding one entry here;
 // both the runtime and the docs pick it up automatically.
 //
 // Design rules (see internal/config/config_test.go for the contract):
 //
 //   - Name is the MCM_-prefixed env var.
-//   - Path is the dotted YAML path ("http.tls.cert_file") for the README.
+//   - Path is the dotted YAML path ("http.tls.cert_file") for the docs.
 //   - Apply is responsible for parsing and assigning the field. Errors must
 //     include enough context for the operator to fix the env var; the caller
 //     wraps them with the var name and sanitizes the value.
 //   - Secret is true for fields whose value must never appear in logs (JWT
 //     secret, passwords, signing secret, broker passwd, bootstrap admin pw,
 //     PEM file contents, etc.).
-//   - Doc is the one-line human description used by EnvBindingsMarkdown and
-//     the README. Keep it short and operational, not aspirational.
+//   - Doc is the one-line human description used by EnvBindingsMarkdown. Keep it short and operational, not aspirational.
 //
 // If Apply returns an error, Load/Parse wrap it as
 //
@@ -47,20 +49,18 @@ type envBinding struct {
 // envBindings is the canonical list of every supported MCM_* env var.
 //
 // Order is "feature group first" (HTTP, Database, Auth, Mosquitto, Metrics,
-// Alerting, Logging) and matches the README. Adding a new env var: append
+// Alerting, Logging). Adding a new env var: append
 // to the appropriate block, add a test in TestEnvEveryVarIsWired (or a
 // dedicated Test* function for fields that need richer assertions), and
-// update the README via EnvBindingsMarkdown if the description changed.
-//
-// NOTE: Keep this table in sync with internal/config/env_table.md (the
-// generated docs file) — EnvBindingsMarkdown is the generator and
-// TestEnvTableMatchesREADME is the guard against drift.
+// run `task docs:gen` to regenerate docs/environment.md
+// (TestEnvTableMarkdownFileIsCurrent is the guard against drift). An option
+// that goes away moves to retiredSettings.
 var envBindings = []envBinding{
 	// ── HTTP listener ─────────────────────────────────────────────────
 	{
 		Name: "MCM_HTTP_BIND_ADDRESS",
 		Path: "http.bind_address",
-		Doc:  "Interface the HTTP API binds to. Loopback/private in production (proxy owns the public address).",
+		Doc:  "Interface the HTTP API binds to. In a container keep the default and publish the port on the loopback interface; use 127.0.0.1 when MCM runs directly on the host behind a proxy.",
 		Apply: func(cfg *Config, raw string) error {
 			cfg.HTTP.BindAddress = raw
 			return nil
@@ -69,7 +69,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_HTTP_PORT",
 		Path: "http.port",
-		Doc:  "TCP port for the HTTP API. Default 8080.",
+		Doc:  "TCP port for the HTTP API. 1..65535.",
 		Apply: func(cfg *Config, raw string) error {
 			port, err := strconv.Atoi(raw)
 			if err != nil {
@@ -131,7 +131,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_HTTP_TLS_MIN_VERSION",
 		Path: "http.tls.min_version",
-		Doc:  `Minimum TLS version for the HTTPS listener. "1.2" or "1.3". Default "1.2".`,
+		Doc:  "Minimum TLS version for the HTTPS listener. \"1.2\" or \"1.3\".",
 		Apply: func(cfg *Config, raw string) error {
 			switch raw {
 			case "1.2", "1.3":
@@ -184,7 +184,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_DATABASE_BACKEND",
 		Path: "database.backend",
-		Doc:  `SQLite is the only implemented storage backend (default; uses database.path). Config validation accepts "postgres" (uses database.dsn) for forward-compatibility, but it is not implemented and configuring it aborts startup with an error directing the operator to use "sqlite".`,
+		Doc:  "Only \"sqlite\" is implemented. Validation accepts \"postgres\" for forward-compatibility, but selecting it aborts startup.",
 		Apply: func(cfg *Config, raw string) error {
 			switch raw {
 			case "sqlite", "postgres":
@@ -207,7 +207,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_DATABASE_DSN",
 		Path: "database.dsn",
-		Doc:  `Postgres connection string. Required when database.backend is "postgres"; postgres is accepted by validation for forward-compatibility but is not implemented and aborts startup with an error directing the operator to use "sqlite".`,
+		Doc:  "Reserved for an unimplemented Postgres backend; not usable in this release.",
 		Apply: func(cfg *Config, raw string) error {
 			cfg.Database.DSN = raw
 			return nil
@@ -218,7 +218,7 @@ var envBindings = []envBinding{
 	{
 		Name:   "MCM_AUTH_JWT_SECRET",
 		Path:   "auth.jwt_secret",
-		Doc:    "HMAC secret for signing JWTs. >=32 chars. If unset, a random one is generated and persisted to <db dir>/.bootstrap.json (mode 0600).",
+		Doc:    "HMAC secret for signing JWTs. >=32 chars. If unset, a random one is generated and persisted to .bootstrap.json next to the database (mode 0600).",
 		Secret: true,
 		Apply: func(cfg *Config, raw string) error {
 			cfg.Auth.JWTSecret = raw
@@ -269,7 +269,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_AUTH_LOGIN_LOCKOUT_WINDOW",
 		Path: "auth.login_lockout.window",
-		Doc:  "Sliding window for failed-login counting. Go duration. Default 15m.",
+		Doc:  "Sliding window for failed-login counting. Go duration.",
 		Apply: func(cfg *Config, raw string) error {
 			if _, err := time.ParseDuration(raw); err != nil {
 				return fmt.Errorf("must be a Go duration (e.g. \"15m\"): %w", err)
@@ -281,7 +281,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_AUTH_LOGIN_LOCKOUT_MAX_ATTEMPTS",
 		Path: "auth.login_lockout.max_attempts",
-		Doc:  "Maximum failed logins within window before the source is locked out. >=1. Default 6.",
+		Doc:  "Maximum failed logins within window before the source is locked out. >=1.",
 		Apply: func(cfg *Config, raw string) error {
 			n, err := strconv.Atoi(raw)
 			if err != nil {
@@ -294,24 +294,12 @@ var envBindings = []envBinding{
 			return nil
 		},
 	},
-	{
-		Name: "MCM_AUTH_LOGIN_LOCKOUT_COOLDOWN",
-		Path: "auth.login_lockout.cooldown",
-		Doc:  "After the lockout window expires, how long the source remains blocked before retry is allowed. Go duration. Default 15m.",
-		Apply: func(cfg *Config, raw string) error {
-			if _, err := time.ParseDuration(raw); err != nil {
-				return fmt.Errorf("must be a Go duration (e.g. \"15m\"): %w", err)
-			}
-			cfg.Auth.LoginLockout.Cooldown = raw
-			return nil
-		},
-	},
 
 	// ── Mosquitto broker connection ───────────────────────────────────
 	{
 		Name: "MCM_MOSQUITTO_HOST",
 		Path: "mosquitto.host",
-		Doc:  "Broker hostname or IP. Default \"mosquitto\" (bundled compose service).",
+		Doc:  "Broker hostname or IP. The default is the service name of the bundled Compose stacks.",
 		Apply: func(cfg *Config, raw string) error {
 			cfg.Mosquitto.Host = raw
 			return nil
@@ -320,7 +308,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_MOSQUITTO_PORT",
 		Path: "mosquitto.port",
-		Doc:  "Broker TCP port. Default 1883 (plain) or 8883 (TLS).",
+		Doc:  "Broker TCP port. 1..65535. Use 8883 for TLS.",
 		Apply: func(cfg *Config, raw string) error {
 			port, err := strconv.Atoi(raw)
 			if err != nil {
@@ -357,7 +345,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_MOSQUITTO_TLS_ENABLED",
 		Path: "mosquitto.tls.enabled",
-		Doc:  "Connect to the broker over TLS (typically port 8883). Off by default.",
+		Doc:  "Connect to the broker over TLS (typically port 8883).",
 		Apply: func(cfg *Config, raw string) error {
 			b, err := parseBoolish(raw)
 			if err != nil {
@@ -474,7 +462,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_MOSQUITTO_DEPLOY_RELOAD_COMMAND",
 		Path: "mosquitto.deploy.reload_command",
-		Doc:  `Whitespace-separated command + argv that MCM invokes after a successful deploy write. Issue #294 production reload mechanism. Example: "systemctl reload mosquitto.service". When set, takes precedence over reload_strategy=sighup and PIDPath.`,
+		Doc:  "Whitespace-separated command + argv that MCM invokes after a successful deploy write. Example: \"systemctl reload mosquitto.service\". Takes precedence over the reload strategy and the PID path. Required in production, where MCM has no Docker socket.",
 		Apply: func(cfg *Config, raw string) error {
 			if raw == "" {
 				cfg.Mosquitto.Deploy.ReloadCommand = nil
@@ -508,7 +496,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_MOSQUITTO_DEPLOY_HEALTHCHECK_TIMEOUT",
 		Path: "mosquitto.deploy.healthcheck_timeout",
-		Doc:  "Max time the deploy service waits for the broker to come back healthy after a reload. Go duration. Default 5s.",
+		Doc:  "Max time the deploy service waits for the broker to come back healthy after a reload. Go duration.",
 		Apply: func(cfg *Config, raw string) error {
 			d, err := time.ParseDuration(raw)
 			if err != nil {
@@ -521,21 +509,12 @@ var envBindings = []envBinding{
 			return nil
 		},
 	},
-	{
-		Name: "MCM_MOSQUITTO_DEPLOY_WORKDIR",
-		Path: "mosquitto.deploy.workdir",
-		Doc:  "Working directory for the deploy service when writing passwd/acl files. Defaults to the deploy service's CWD.",
-		Apply: func(cfg *Config, raw string) error {
-			cfg.Mosquitto.Deploy.Workdir = raw
-			return nil
-		},
-	},
 
 	// ── Mosquitto runtime paths (config / data directories) ───────────
 	{
 		Name: "MCM_MOSQUITTO_CONFIG_DIR",
 		Path: "mosquitto.config_dir",
-		Doc:  "Directory containing the Mosquitto configuration. Surfaced for operators that pin the broker config dir separately from deploy paths.",
+		Doc:  "Directory of the broker configuration as MCM sees it. MCM writes the broker certificate material into it; the certificate surface stays disabled while it is unset.",
 		Apply: func(cfg *Config, raw string) error {
 			cfg.Mosquitto.ConfigDir = raw
 			return nil
@@ -544,25 +523,16 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_MOSQUITTO_BROKER_CONFIG_DIR",
 		Path: "mosquitto.broker_config_dir",
-		Doc:  "Broker-side path of the configuration directory that holds the broker certificate material. It must point at the same volume as MCM_MOSQUITTO_CONFIG_DIR.",
+		Doc:  "Path the broker uses for the same directory, that is, the same volume as MCM_MOSQUITTO_CONFIG_DIR under the mount of the broker. Unset means /mosquitto/config.",
 		Apply: func(cfg *Config, raw string) error {
 			cfg.Mosquitto.BrokerConfigDir = raw
 			return nil
 		},
 	},
 	{
-		Name: "MCM_MOSQUITTO_DATA_DIR",
-		Path: "mosquitto.data_dir",
-		Doc:  "Directory for Mosquitto persistent data (e.g. retained messages, persistence file).",
-		Apply: func(cfg *Config, raw string) error {
-			cfg.Mosquitto.DataDir = raw
-			return nil
-		},
-	},
-	{
 		Name: "MCM_MOSQUITTO_COMPOSE_PATH",
 		Path: "mosquitto.compose_path",
-		Doc:  "Docker Compose file used to discover Mosquitto host ports. Empty disables discovery.",
+		Doc:  "Path to the docker-compose.yml that lists the broker's published ports. With a deploy mode set, MCM also restarts the broker through it for listener and certificate changes. When unset, listener ports are not checked against it and the restart uses the mechanism of the deploy mode.",
 		Apply: func(cfg *Config, raw string) error {
 			cfg.Mosquitto.ComposePath = raw
 			return nil
@@ -571,7 +541,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_MOSQUITTO_COMPOSE_SERVICE",
 		Path: "mosquitto.compose_service",
-		Doc:  "Compose service name for Mosquitto host-port discovery. Default \"mosquitto\".",
+		Doc:  "Service of MCM_MOSQUITTO_COMPOSE_PATH that runs Mosquitto.",
 		Apply: func(cfg *Config, raw string) error {
 			cfg.Mosquitto.ComposeService = raw
 			return nil
@@ -580,7 +550,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_MOSQUITTO_LOG_PATH",
 		Path: "mosquitto.log_path",
-		Doc:  "Path to Mosquitto's broker log file. Empty (default) disables broker log ingestion.",
+		Doc:  "Path to Mosquitto's log file, which MCM reads for the Logs view. Unset disables broker log ingestion.",
 		Apply: func(cfg *Config, raw string) error {
 			cfg.Mosquitto.LogPath = raw
 			return nil
@@ -591,7 +561,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_MOSQUITTO_SPARKPLUG_PAYLOAD_DECODE",
 		Path: "mosquitto.sparkplug_payload_decode",
-		Doc:  "Decode Sparkplug B payloads into typed metrics on the broker events stream. Default false.",
+		Doc:  "Decode Sparkplug B payloads into typed metrics on the broker events stream.",
 		Apply: func(cfg *Config, raw string) error {
 			b, err := parseBoolish(raw)
 			if err != nil {
@@ -604,7 +574,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_MOSQUITTO_SPARKPLUG_MAX_METRICS",
 		Path: "mosquitto.sparkplug_max_metrics",
-		Doc:  "Cap on the number of metrics kept per Sparkplug payload (defends against unbounded payloads). >=1. Default 50.",
+		Doc:  "Cap on the number of metrics kept per Sparkplug payload (defends against unbounded payloads). >=1.",
 		Apply: func(cfg *Config, raw string) error {
 			n, err := strconv.Atoi(raw)
 			if err != nil {
@@ -622,7 +592,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_METRICS_BROKER_RETENTION",
 		Path: "metrics.broker_retention",
-		Doc:  "How long broker events are persisted. Go duration. Default 168h (7d).",
+		Doc:  "How long broker events are persisted. Go duration.",
 		Apply: func(cfg *Config, raw string) error {
 			if _, err := time.ParseDuration(raw); err != nil {
 				return fmt.Errorf("must be a Go duration (e.g. \"168h\"): %w", err)
@@ -634,7 +604,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_METRICS_AUDIT_RETENTION",
 		Path: "metrics.audit_retention",
-		Doc:  "How long audit events are persisted. Go duration. Default 2160h (90d).",
+		Doc:  "How long audit events are persisted. Go duration.",
 		Apply: func(cfg *Config, raw string) error {
 			if _, err := time.ParseDuration(raw); err != nil {
 				return fmt.Errorf("must be a Go duration (e.g. \"2160h\"): %w", err)
@@ -646,7 +616,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_METRICS_SECURITY_RETENTION",
 		Path: "metrics.security_retention",
-		Doc:  "How long security events are persisted. Go duration. Default 2160h (90d).",
+		Doc:  "How long security events are persisted. Go duration.",
 		Apply: func(cfg *Config, raw string) error {
 			if _, err := time.ParseDuration(raw); err != nil {
 				return fmt.Errorf("must be a Go duration (e.g. \"2160h\"): %w", err)
@@ -660,7 +630,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_ALERTING_ENABLED",
 		Path: "alerting.enabled",
-		Doc:  "Send operational alerts to the configured webhook endpoint. Default false.",
+		Doc:  "Send operational alerts to the configured webhook endpoint.",
 		Apply: func(cfg *Config, raw string) error {
 			b, err := parseBoolish(raw)
 			if err != nil {
@@ -682,7 +652,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_ALERTING_TIMEOUT",
 		Path: "alerting.timeout",
-		Doc:  "Timeout for individual webhook POSTs. Go duration. Default 5s.",
+		Doc:  "Timeout for individual webhook POSTs. Go duration.",
 		Apply: func(cfg *Config, raw string) error {
 			if _, err := time.ParseDuration(raw); err != nil {
 				return fmt.Errorf("must be a Go duration (e.g. \"5s\"): %w", err)
@@ -701,24 +671,12 @@ var envBindings = []envBinding{
 			return nil
 		},
 	},
-	{
-		Name: "MCM_ALERTING_COOLDOWN",
-		Path: "alerting.cooldown",
-		Doc:  "Minimum interval between repeated alerts of the same class. Go duration. Default 5m.",
-		Apply: func(cfg *Config, raw string) error {
-			if _, err := time.ParseDuration(raw); err != nil {
-				return fmt.Errorf("must be a Go duration (e.g. \"5m\"): %w", err)
-			}
-			cfg.Alerting.Cooldown = raw
-			return nil
-		},
-	},
 
 	// ── Logging ───────────────────────────────────────────────────────
 	{
 		Name: "MCM_LOG_LEVEL",
 		Path: "logging.level",
-		Doc:  `Log verbosity. One of "debug", "info", "warn", "error". Default "info".`,
+		Doc:  "Log verbosity. One of \"debug\", \"info\", \"warn\", \"error\".",
 		Apply: func(cfg *Config, raw string) error {
 			switch raw {
 			case "debug", "info", "warn", "error":
@@ -732,7 +690,7 @@ var envBindings = []envBinding{
 	{
 		Name: "MCM_LOG_FORMAT",
 		Path: "logging.format",
-		Doc:  `Log output format. "json" (default, recommended for production / SIEM) or "text".`,
+		Doc:  "Log output format. \"json\" (recommended for production / SIEM) or \"text\".",
 		Apply: func(cfg *Config, raw string) error {
 			switch raw {
 			case "json", "text":
@@ -767,22 +725,52 @@ func EnvBindingNames() []string {
 	return names
 }
 
-// EnvBindingsMarkdown renders the canonical env-var table as Markdown.
-//
-// The output is meant to be embedded into README.md and docs/production.md
-// so the three stay in lockstep with the code. TestEnvTableMatchesREADME
-// is the drift guard: it parses the README and asserts every row in this
-// table appears there.
-//
-// The renderer groups rows by section, in the same order as envBindings.
+// EnvBindingsMarkdown renders the canonical env-var table as Markdown, in the
+// order of envBindings. It is the body of docs/environment.md, the only
+// reference of the variables; TestEnvTableMarkdownFileIsCurrent keeps the file
+// in step. The defaults come from Default(), so they cannot drift either.
 func EnvBindingsMarkdown() string {
+	defaults := defaultsByPath()
 	var b strings.Builder
-	b.WriteString("| Variable | YAML path | Description |\n")
-	b.WriteString("| --- | --- | --- |\n")
+	b.WriteString("| Variable | YAML path | Default | Description |\n")
+	b.WriteString("| --- | --- | --- | --- |\n")
 	for _, eb := range envBindings {
-		fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n", eb.Name, eb.Path, eb.Doc)
+		value := "*(unset)*"
+		if v := defaults[eb.Path]; v != "" {
+			value = "`" + v + "`"
+		}
+		fmt.Fprintf(&b, "| `%s` | `%s` | %s | %s |\n", eb.Name, eb.Path, value, eb.Doc)
 	}
 	return b.String()
+}
+
+// defaultsByPath flattens Default() into dotted YAML paths. Empty strings and
+// empty lists render as "".
+func defaultsByPath() map[string]string {
+	data, err := yaml.Marshal(Default())
+	if err != nil {
+		panic(fmt.Sprintf("marshal the default configuration: %v", err))
+	}
+	var root map[string]any
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		panic(fmt.Sprintf("read back the default configuration: %v", err))
+	}
+	out := map[string]string{}
+	var walk func(prefix string, node map[string]any)
+	walk = func(prefix string, node map[string]any) {
+		for key, value := range node {
+			switch v := value.(type) {
+			case map[string]any:
+				walk(prefix+key+".", v)
+			case []any, nil:
+				out[prefix+key] = ""
+			default:
+				out[prefix+key] = fmt.Sprint(v)
+			}
+		}
+	}
+	walk("", root)
+	return out
 }
 
 // applyEnvOverrides walks envBindings once and applies every MCM_* var that
@@ -816,7 +804,7 @@ func applyEnvOverrides(cfg *Config) error {
 	// in the canonical table. This catches typos (e.g. MCM_HTTP_BIN_ADDRESS)
 	// and gives operators a clear error pointing at the var name.
 	for _, kv := range os.Environ() {
-		name, _, _ := strings.Cut(kv, "=")
+		name, value, _ := strings.Cut(kv, "=")
 		if !strings.HasPrefix(name, "MCM_") {
 			continue
 		}
@@ -827,7 +815,14 @@ func applyEnvOverrides(cfg *Config) error {
 		if _, ok := envBindingByName[name]; ok {
 			continue
 		}
-		return fmt.Errorf("unknown env var %s: MCM_* environment variables must be declared in internal/config.envBindings; check the spelling against the README", name)
+		if retired, ok := retiredSettingByEnv(name); ok {
+			// Load applies the environment twice when there is a file.
+			if warning := retired.warning(name); value != "" && !slices.Contains(cfg.Warnings, warning) {
+				cfg.Warnings = append(cfg.Warnings, warning)
+			}
+			continue
+		}
+		return fmt.Errorf("unknown env var %s: MCM_* environment variables must be declared in internal/config.envBindings; check the spelling against docs/environment.md", name)
 	}
 
 	return nil

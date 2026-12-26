@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -236,11 +238,6 @@ func TestApplyEnvOverridesNewVars(t *testing.T) {
 				t.Errorf("Auth.LoginLockout.Window = %q, want 30m", c.Auth.LoginLockout.Window)
 			}
 		}},
-		{"AUTH_LOCKOUT_COOLDOWN", "MCM_AUTH_LOGIN_LOCKOUT_COOLDOWN", "1h", func(t *testing.T) {}, func(t *testing.T, c Config) {
-			if c.Auth.LoginLockout.Cooldown != "1h" {
-				t.Errorf("Auth.LoginLockout.Cooldown = %q, want 1h", c.Auth.LoginLockout.Cooldown)
-			}
-		}},
 
 		// --- Mosquitto TLS ---
 		{"MOSQUITTO_TLS_ENABLED", "MCM_MOSQUITTO_TLS_ENABLED", "true", func(t *testing.T) {
@@ -268,19 +265,9 @@ func TestApplyEnvOverridesNewVars(t *testing.T) {
 		}},
 
 		// --- Mosquitto deploy ---
-		{"MOSQUITTO_DEPLOY_WORKDIR", "MCM_MOSQUITTO_DEPLOY_WORKDIR", "/tmp/mcm-deploy", func(t *testing.T) {}, func(t *testing.T, c Config) {
-			if c.Mosquitto.Deploy.Workdir != "/tmp/mcm-deploy" {
-				t.Errorf("Mosquitto.Deploy.Workdir = %q, want /tmp/mcm-deploy", c.Mosquitto.Deploy.Workdir)
-			}
-		}},
 		{"MOSQUITTO_CONFIG_DIR", "MCM_MOSQUITTO_CONFIG_DIR", "/etc/mosquitto", func(t *testing.T) {}, func(t *testing.T, c Config) {
 			if c.Mosquitto.ConfigDir != "/etc/mosquitto" {
 				t.Errorf("Mosquitto.ConfigDir = %q, want /etc/mosquitto", c.Mosquitto.ConfigDir)
-			}
-		}},
-		{"MOSQUITTO_DATA_DIR", "MCM_MOSQUITTO_DATA_DIR", "/var/lib/mosquitto", func(t *testing.T) {}, func(t *testing.T, c Config) {
-			if c.Mosquitto.DataDir != "/var/lib/mosquitto" {
-				t.Errorf("Mosquitto.DataDir = %q, want /var/lib/mosquitto", c.Mosquitto.DataDir)
 			}
 		}},
 		{"MOSQUITTO_SPARKPLUG_PAYLOAD_DECODE", "MCM_MOSQUITTO_SPARKPLUG_PAYLOAD_DECODE", "true", func(t *testing.T) {}, func(t *testing.T, c Config) {
@@ -334,11 +321,6 @@ func TestApplyEnvOverridesNewVars(t *testing.T) {
 				t.Errorf("Alerting.Timeout = %q, want 10s", c.Alerting.Timeout)
 			}
 		}},
-		{"ALERTING_COOLDOWN", "MCM_ALERTING_COOLDOWN", "15m", func(t *testing.T) {}, func(t *testing.T, c Config) {
-			if c.Alerting.Cooldown != "15m" {
-				t.Errorf("Alerting.Cooldown = %q, want 15m", c.Alerting.Cooldown)
-			}
-		}},
 		{"ALERTING_SIGNING_SECRET", "MCM_ALERTING_SIGNING_SECRET", "abcd-1234-shared-hmac", func(t *testing.T) {}, func(t *testing.T, c Config) {
 			if c.Alerting.SigningSecret != "abcd-1234-shared-hmac" {
 				t.Errorf("Alerting.SigningSecret = %q", c.Alerting.SigningSecret)
@@ -389,7 +371,7 @@ func TestApplyEnvOverridesNewVars(t *testing.T) {
 // The matrix covers every binding type:
 //
 //   - int parsing (port, max_attempts)
-//   - duration parsing (TTL, retention, timeout, cooldown)
+//   - duration parsing (TTL, retention, timeout)
 //   - bool parsing (TLS flags, alerting.enabled)
 //   - enum parsing (deploy.mode, log.level, log.format)
 //   - CSV parsing (trusted_proxies, allowed_origins)
@@ -451,13 +433,7 @@ func TestEnvInvalidValueFails(t *testing.T) {
 			name: "max_attempts negative", envName: "MCM_AUTH_LOGIN_LOCKOUT_MAX_ATTEMPTS", envVal: "-3",
 		},
 		{
-			name: "invalid cooldown duration", envName: "MCM_AUTH_LOGIN_LOCKOUT_COOLDOWN", envVal: "5minutes",
-		},
-		{
 			name: "invalid alerting timeout", envName: "MCM_ALERTING_TIMEOUT", envVal: "5 seconds ago",
-		},
-		{
-			name: "invalid alerting cooldown", envName: "MCM_ALERTING_COOLDOWN", envVal: "soon",
 		},
 		{
 			name: "trusted proxies with control char", envName: "MCM_HTTP_TRUSTED_PROXIES", envVal: "10.0.0.0/8,\x07bad",
@@ -766,12 +742,10 @@ func TestParseExampleYAMLEveryBinding(t *testing.T) {
 }
 
 // TestEnvBindingsMarkdownRenders proves the docs generator produces a
-// non-empty, well-formed table for the canonical env-var list. The
-// README/deploy/production docs embed a hand-curated version of this
-// table; TestEnvTableMatchesREADME guards that hand-curation.
+// non-empty, well-formed table for the canonical env-var list.
 func TestEnvBindingsMarkdownRenders(t *testing.T) {
 	md := EnvBindingsMarkdown()
-	if !strings.HasPrefix(md, "| Variable | YAML path | Description |\n") {
+	if !strings.HasPrefix(md, "| Variable | YAML path | Default | Description |\n") {
 		t.Errorf("EnvBindingsMarkdown missing header row; first line = %q",
 			strings.SplitN(md, "\n", 2)[0])
 	}
@@ -791,11 +765,11 @@ func TestEnvBindingsMarkdownRenders(t *testing.T) {
 }
 
 // TestEnvTableMarkdownFileIsCurrent is the generated-artifact guard.
-// env_table.md is produced by `go run ./scripts/gen-env-table`; this
+// docs/environment.md is produced by `go run ./scripts/gen-env-table`; this
 // test fails if the file is out of sync with the canonical table, so a
 // forgotten regeneration shows up at `go test` time.
 func TestEnvTableMarkdownFileIsCurrent(t *testing.T) {
-	path := filepath.Join(".", "env_table.md")
+	path := filepath.Join("..", "..", "docs", "environment.md")
 	want := EnvBindingsMarkdown()
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -803,16 +777,16 @@ func TestEnvTableMarkdownFileIsCurrent(t *testing.T) {
 	}
 	got := extractGeneratedTable(string(data))
 	if got != want {
-		t.Fatalf("env_table.md is out of sync with internal/config.envBindings. Regenerate with `go run ./scripts/gen-env-table`.")
+		t.Fatalf("docs/environment.md is out of sync with internal/config.envBindings. Regenerate with `go run ./scripts/gen-env-table`.")
 	}
 }
 
 // extractGeneratedTable strips the human-readable header lines from
-// env_table.md so only the table itself is compared. The header is
+// docs/environment.md so only the table itself is compared. The header is
 // allowed to differ (regeneration dates, etc.) — only the table is the
 // source of truth.
 func extractGeneratedTable(content string) string {
-	const marker = "| Variable | YAML path | Description |"
+	const marker = "| Variable | YAML path | Default | Description |"
 	idx := strings.Index(content, marker)
 	if idx < 0 {
 		return ""
@@ -820,91 +794,73 @@ func extractGeneratedTable(content string) string {
 	return content[idx:]
 }
 
-// TestEnvTableMatchesREADME is the drift guard: every MCM_* var in the
-// canonical table must appear in the top-level README.md. This catches
-// "added an env var but forgot to document it" regressions. The README
-// is allowed to contain OTHER MCM_* vars (e.g. MCM_CONFIG_FILE, which is
-// handled by Load() outside the table) — we only check that the table
-// is a subset of the README.
-//
-// The path is fixed relative to the package directory because the docs
-// always live next to the code; if you move either, update this test.
-func TestEnvTableMatchesREADME(t *testing.T) {
-	readmePath := filepath.Join("..", "..", "README.md")
-	data, err := os.ReadFile(readmePath)
-	if err != nil {
-		t.Fatalf("read README.md: %v", err)
-	}
-	readme := string(data)
-
-	for _, name := range EnvBindingNames() {
-		if !strings.Contains(readme, name) {
-			t.Errorf("README.md missing documentation for env var %s (canonical table has it)", name)
+// TestEnvReferenceHasOneSource keeps the README and the production guide
+// linking to docs/environment.md instead of growing their own copy of the
+// table, which is how the three drifted apart before.
+func TestEnvReferenceHasOneSource(t *testing.T) {
+	for path, link := range map[string]string{
+		filepath.Join("..", "..", "README.md"):             "./docs/environment.md",
+		filepath.Join("..", "..", "docs", "production.md"): "./environment.md",
+	} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "]("+link+")") {
+			t.Errorf("%s does not link to %s", path, link)
+		}
+		if strings.Contains(string(data), "| Variable | YAML path |") {
+			t.Errorf("%s has its own table of MCM_* variables; docs/environment.md is the only one", path)
 		}
 	}
 }
 
-// TestEnvTableMatchesProductionDocs mirrors TestEnvTableMatchesREADME
-// for docs/production.md: every MCM_* var in the table must appear in
-// the production guide. The production guide is allowed to be a
-// subset-of-the-README (it focuses on production-only vars), so this
-// test only requires the explicitly-listed production-relevant bindings
-// to be present.
-//
-// The list mirrors the issue's acceptance criteria:
-// "Hay cobertura para TLS/mTLS, trusted proxies, CORS, deploy, alerting
-// y retenciones." We extend slightly to cover the auth and DB backends
-// that production deployments also tune.
-func TestEnvTableMatchesProductionDocs(t *testing.T) {
-	docPath := filepath.Join("..", "..", "docs", "production.md")
-	data, err := os.ReadFile(docPath)
-	if err != nil {
-		t.Fatalf("read production.md: %v", err)
-	}
-	doc := string(data)
-
-	required := []string{
-		"MCM_HTTP_BIND_ADDRESS",
-		"MCM_HTTP_PORT",
-		"MCM_HTTP_TRUSTED_PROXIES",
-		"MCM_HTTP_TLS_ENABLED",
-		"MCM_HTTP_TLS_CERT_FILE",
-		"MCM_HTTP_TLS_KEY_FILE",
-		"MCM_HTTP_TLS_CLIENT_CA_FILE",
-		"MCM_HTTP_TLS_REQUIRE_CLIENT_CERT",
-		"MCM_AUTH_JWT_SECRET",
-		"MCM_AUTH_TOKEN_TTL",
-		"MCM_BOOTSTRAP_ADMIN_USERNAME",
-		"MCM_BOOTSTRAP_ADMIN_PASSWORD",
-		"MCM_DATABASE_BACKEND",
-		"MCM_DATABASE_PATH",
-		"MCM_DATABASE_DSN",
-		"MCM_MOSQUITTO_HOST",
-		"MCM_MOSQUITTO_PORT",
-		"MCM_MOSQUITTO_TLS_ENABLED",
-		"MCM_MOSQUITTO_TLS_CA_CERT_FILE",
-		"MCM_MOSQUITTO_TLS_CLIENT_CERT_FILE",
-		"MCM_MOSQUITTO_TLS_CLIENT_KEY_FILE",
-		"MCM_MOSQUITTO_DEPLOY_MODE",
-		"MCM_MOSQUITTO_DEPLOY_ACL_PATH",
-		"MCM_MOSQUITTO_DEPLOY_PASSWD_PATH",
-		"MCM_MOSQUITTO_DEPLOY_CONTAINER_NAME",
-		"MCM_ALERTING_ENABLED",
-		"MCM_ALERTING_ENDPOINT_URL",
-		"MCM_LOG_LEVEL",
-		"MCM_LOG_FORMAT",
-		"MCM_METRICS_BROKER_RETENTION",
-		"MCM_METRICS_AUDIT_RETENTION",
-		"MCM_METRICS_SECURITY_RETENTION",
-	}
-	for _, name := range required {
-		if !strings.Contains(doc, name) {
-			t.Errorf("docs/production.md missing documentation for env var %s", name)
+// TestRetiredSettingsWarnAndDoNotStopMCM: an option that never had an effect
+// is gone, but a deployment that still sets it must start and say so once.
+func TestRetiredSettingsWarnAndDoNotStopMCM(t *testing.T) {
+	minimalLoadEnv(t)
+	for _, retired := range retiredSettings {
+		if _, ok := envBindingByName[retired.Env]; ok {
+			t.Errorf("%s is retired and still in envBindings", retired.Env)
 		}
+		t.Setenv(retired.Env, "15m")
+	}
+	t.Setenv("MCM_ALERTING_COOLDOWN", "") // empty counts as unset
+
+	path := filepath.Join(t.TempDir(), "mcm.yaml")
+	file := strings.Replace(ExampleYAML(), "  login_lockout:\n", "  login_lockout:\n    cooldown: 1h\n", 1)
+	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Auth.LoginLockout.Window != "15m" {
+		t.Errorf("login_lockout.window = %q, want the value of the file", cfg.Auth.LoginLockout.Window)
+	}
+	var names []string
+	for _, warning := range cfg.Warnings {
+		name, _, _ := strings.Cut(warning, " ")
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	want := []string{"MCM_AUTH_LOGIN_LOCKOUT_COOLDOWN", "MCM_MOSQUITTO_DATA_DIR", "MCM_MOSQUITTO_DEPLOY_WORKDIR", "auth.login_lockout.cooldown"}
+	if !slices.Equal(names, want) {
+		t.Errorf("warnings name %v, want %v", names, want)
 	}
 }
 
-// TestEnvTableMatchesDeployReadme is the third leg of the docs drift
+// A misspelled option of the file is still an error.
+func TestUnknownYAMLOptionFailsNextToARetiredOne(t *testing.T) {
+	minimalLoadEnv(t)
+	_, err := Parse([]byte(ExampleYAML() + "\nalertin:\n  cooldown: 5m\n"))
+	if err == nil || !strings.Contains(err.Error(), "alertin") {
+		t.Errorf("Parse error = %v, want it to name the unknown option", err)
+	}
+}
+
+// TestEnvTableMatchesDeployReadme is part of the docs drift
 // guard: deploy/mcm/README.md must also reference the secrets-only vars
 // that the production-secret override compose stack relies on.
 func TestEnvTableMatchesDeployReadme(t *testing.T) {
