@@ -403,17 +403,4 @@ func TestChangedConnectionDirectives(t *testing.T) {
 	}
 }
 
-func TestRedactBridgeSecrets(t *testing.T) {
-	body := "    remote_password hunter2\n    local_password hunter3\n    bridge_psk hunter4\n    address broker:1883\n"
-	got := redactBridgeSecrets(body)
-	for _, secret := range []string{"hunter2", "hunter3", "hunter4"} {
-		if strings.Contains(got, secret) {
-			t.Errorf("the secret %q survived:\n%s", secret, got)
-		}
-	}
-	if !strings.Contains(got, "address broker:1883") {
-		t.Errorf("the redaction touched a harmless line:\n%s", got)
-	}
-}
-
 func intPtr(v int) *int { return &v }

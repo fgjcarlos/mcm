@@ -182,8 +182,8 @@ func (s *Service) previewBridgesLocked(ctx context.Context, actor string, doc br
 	}
 	// The rendered file holds the bridge passwords. The API never returns
 	// them, so the diff and the body the operator reviews are redacted.
-	preview.ConfDiff = redactBridgeSecrets(preview.ConfDiff)
-	preview.ConfBody = redactBridgeSecrets(preview.ConfBody)
+	preview.ConfDiff = conf.RedactSecrets(preview.ConfDiff)
+	preview.ConfBody = conf.RedactSecrets(preview.ConfBody)
 	return preview, nil
 }
 
@@ -296,46 +296,3 @@ func equalStringSlices(a, b []string) bool {
 	}
 	return true
 }
-
-// redactBridgeSecrets replaces the value of every secret directive of a
-// rendered configuration or diff.
-//
-// The bridge passwords live in the file Mosquitto reads, so the file on
-// disk and the stored revision keep the real value. What the API returns
-// to the operator never does: a credential must not travel through a
-// response body, a diff or a log line.
-func redactBridgeSecrets(body string) string {
-	if body == "" {
-		return body
-	}
-	secretKeys := map[string]struct{}{
-		"remote_password": {},
-		"local_password":  {},
-		"bridge_psk":      {},
-	}
-	lines := strings.Split(body, "\n")
-	for i, line := range lines {
-		trimmed := strings.TrimLeft(line, " \t")
-		indent := line[:len(line)-len(trimmed)]
-		// A unified diff prefixes a removed line with "-" and an added
-		// line with "+". The marker is part of the line and must
-		// survive the redaction.
-		marker := ""
-		if strings.HasPrefix(trimmed, "-") || strings.HasPrefix(trimmed, "+") {
-			marker = trimmed[:1]
-			trimmed = trimmed[1:]
-		}
-		fields := strings.Fields(trimmed)
-		if len(fields) < 2 {
-			continue
-		}
-		if _, ok := secretKeys[fields[0]]; !ok {
-			continue
-		}
-		lines[i] = indent + marker + fields[0] + " " + bridgeSecretMask
-	}
-	return strings.Join(lines, "\n")
-}
-
-// bridgeSecretMask replaces the value of a secret directive.
-const bridgeSecretMask = "********"

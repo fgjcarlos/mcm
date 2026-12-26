@@ -309,6 +309,30 @@ func TestApplyBrokerSettings_WritesTheFile(t *testing.T) {
 	}
 }
 
+// A bridge keeps its password in mosquitto.conf. The settings preview must not
+// show it, and the settings must still apply and keep it.
+func TestBrokerSettings_WithABridgePassword(t *testing.T) {
+	svc, _, confPath := settingsService(t, settingsConf+"\nconnection plant\naddress remote:1883\nremote_username mcm\nremote_password hunter2\n")
+	doc := settings.Document{Entries: []settings.Entry{{Directive: "autosave_interval", Values: []string{"60"}}}}
+	preview, err := svc.PreviewBrokerSettings(context.Background(), "operator", doc)
+	if err != nil {
+		t.Fatalf("PreviewBrokerSettings: %v", err)
+	}
+	if strings.Contains(preview.ConfBody+preview.ConfDiff, "hunter2") {
+		t.Errorf("the preview shows the bridge password:\n%s\n%s", preview.ConfBody, preview.ConfDiff)
+	}
+	if _, err := svc.ApplyBrokerConfig(context.Background(), "operator", preview.RevisionID, false, true); err != nil {
+		t.Fatalf("ApplyBrokerConfig: %v", err)
+	}
+	body, err := os.ReadFile(confPath)
+	if err != nil {
+		t.Fatalf("read conf: %v", err)
+	}
+	if !strings.Contains(string(body), "remote_password hunter2") || !strings.Contains(string(body), "autosave_interval 60") {
+		t.Errorf("the applied file is not the reviewed one:\n%s", body)
+	}
+}
+
 func TestApplyBrokerSettings_RefusesRestartWithoutForce(t *testing.T) {
 	svc, _, confPath := settingsService(t, settingsConf)
 	doc := settings.Document{Entries: []settings.Entry{
