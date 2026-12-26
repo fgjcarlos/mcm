@@ -60,23 +60,27 @@ func encodeTestMetric(m testMetric) []byte {
 
 	// value fields
 	if m.intValue != nil {
-		// field 8: int_value / long_value (varint)
-		buf = protowire.AppendTag(buf, 8, protowire.VarintType)
+		// field 10: int_value; field 11: long_value (varint)
+		field := protowire.Number(10)
+		if m.datatype == 4 || m.datatype == 8 || m.datatype == 13 {
+			field = 11
+		}
+		buf = protowire.AppendTag(buf, field, protowire.VarintType)
 		buf = protowire.AppendVarint(buf, *m.intValue)
 	}
 	if m.floatValue != nil {
-		// field 10: float_value (fixed32)
-		buf = protowire.AppendTag(buf, 10, protowire.Fixed32Type)
+		// field 12: float_value (fixed32)
+		buf = protowire.AppendTag(buf, 12, protowire.Fixed32Type)
 		buf = protowire.AppendFixed32(buf, math.Float32bits(*m.floatValue))
 	}
 	if m.doubleValue != nil {
-		// field 11: double_value (fixed64)
-		buf = protowire.AppendTag(buf, 11, protowire.Fixed64Type)
+		// field 13: double_value (fixed64)
+		buf = protowire.AppendTag(buf, 13, protowire.Fixed64Type)
 		buf = protowire.AppendFixed64(buf, math.Float64bits(*m.doubleValue))
 	}
 	if m.boolValue != nil {
-		// field 12: boolean_value (varint)
-		buf = protowire.AppendTag(buf, 12, protowire.VarintType)
+		// field 14: boolean_value (varint)
+		buf = protowire.AppendTag(buf, 14, protowire.VarintType)
 		if *m.boolValue {
 			buf = protowire.AppendVarint(buf, 1)
 		} else {
@@ -84,13 +88,13 @@ func encodeTestMetric(m testMetric) []byte {
 		}
 	}
 	if m.stringValue != nil {
-		// field 13: string_value (bytes)
-		buf = protowire.AppendTag(buf, 13, protowire.BytesType)
+		// field 15: string_value (bytes)
+		buf = protowire.AppendTag(buf, 15, protowire.BytesType)
 		buf = protowire.AppendString(buf, *m.stringValue)
 	}
 	if len(m.bytesValue) > 0 {
-		// field 14: bytes_value (bytes)
-		buf = protowire.AppendTag(buf, 14, protowire.BytesType)
+		// field 16: bytes_value (bytes)
+		buf = protowire.AppendTag(buf, 16, protowire.BytesType)
 		buf = protowire.AppendBytes(buf, m.bytesValue)
 	}
 
@@ -100,20 +104,20 @@ func encodeTestMetric(m testMetric) []byte {
 func buildTestPayload(timestamp uint64, seq uint64, metrics []testMetric) []byte {
 	var buf []byte
 
-	// field 2: timestamp (varint)
-	buf = protowire.AppendTag(buf, 2, protowire.VarintType)
+	// field 1: timestamp (varint)
+	buf = protowire.AppendTag(buf, 1, protowire.VarintType)
 	buf = protowire.AppendVarint(buf, timestamp)
 
-	// field 4: seq (varint)
+	// field 3: seq (varint)
 	if seq != 0 {
-		buf = protowire.AppendTag(buf, 4, protowire.VarintType)
+		buf = protowire.AppendTag(buf, 3, protowire.VarintType)
 		buf = protowire.AppendVarint(buf, seq)
 	}
 
-	// field 1: repeated metric (length-delimited)
+	// field 2: repeated metric (length-delimited)
 	for _, m := range metrics {
 		metricBuf := encodeTestMetric(m)
-		buf = protowire.AppendTag(buf, 1, protowire.BytesType)
+		buf = protowire.AppendTag(buf, 2, protowire.BytesType)
 		buf = protowire.AppendBytes(buf, metricBuf)
 	}
 
@@ -132,7 +136,7 @@ func TestDecodePayload(t *testing.T) {
 	t.Run("valid payload with three diverse metrics", func(t *testing.T) {
 		// Sparkplug B datatypes: Int8=1 Int16=2 Int32=3 Int64=4 UInt8=5 UInt16=6
 		// UInt32=7 UInt64=8 Float=9 Double=10 Boolean=11 String=12 DateTime=13
-		// Text=14 UUID=15 DataSet=16 Bytes=17 Template=18
+		// Text=14 UUID=15 DataSet=16 Bytes=17 File=18 Template=19
 		metrics := []testMetric{
 			{name: "temperature", datatype: 3, intValue: uint64Ptr(42)},   // Int32
 			{name: "status", datatype: 11, boolValue: boolPtr(true)},      // Boolean
@@ -191,8 +195,8 @@ func TestDecodePayload(t *testing.T) {
 	})
 
 	t.Run("corrupt bytes returns error", func(t *testing.T) {
-		// Tag says field 1 (metric), bytes type, length 0xff...01 (large varint) — truncated body
-		corrupt := []byte{0x0a, 0xff, 0xff, 0xff, 0xff, 0x01}
+		// Tag says field 2 (metric), bytes type, length 0xff...01 (large varint) — truncated body
+		corrupt := []byte{0x12, 0xff, 0xff, 0xff, 0xff, 0x01}
 		_, err := DecodePayload(corrupt, 50)
 		if err == nil {
 			t.Error("expected error for corrupt/truncated data")
@@ -421,7 +425,10 @@ func TestDecodePayload(t *testing.T) {
 			{15, "UUID"},
 			{16, "DataSet"},
 			{17, "Bytes"},
-			{18, "Template"},
+			{18, "File"},
+			{19, "Template"},
+			{22, "Int8Array"},
+			{34, "DateTimeArray"},
 			{99, "Unknown"},
 		}
 		for _, tc := range cases {

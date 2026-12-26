@@ -948,7 +948,7 @@ function SparkplugDetails({
               <tbody>
                 {pager.rows.map(({ item: metric, index }) => (
                   <tr key={`${metric.name}-${index}`} className={tableRow}>
-                    <td className="break-all py-2 pr-4 font-mono text-enamel-bright">{metric.name || <span className="italic text-enamel-muted">unnamed</span>}</td>
+                    <td className="break-all py-2 pr-4 font-mono text-enamel-bright">{metric.name || <span className="italic text-enamel-muted">{metric.alias ? `alias ${metric.alias}` : 'unnamed'}</span>}</td>
                     <td className="py-2 pr-4 font-mono text-enamel-soft">{metric.datatype}</td>
                     <td className="break-all py-2 pr-4 font-mono text-enamel">
                       {metric.is_null ? (

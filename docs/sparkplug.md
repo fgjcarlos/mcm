@@ -41,6 +41,8 @@ Generic MQTT topics continue to be displayed without Sparkplug metadata.
 
 Set `MCM_MOSQUITTO_SPARKPLUG_PAYLOAD_DECODE=true` (`mosquitto.sparkplug_payload_decode`) to decode the protobuf payload of Sparkplug messages MCM observes. Broker events then carry a `sparkplug_metrics` object with the payload `timestamp`, `seq`, a `metrics` list (name, alias, datatype, value, timestamp, null flag) and a `truncated` flag, and the dashboard shows the decoded metrics. The decoder (`internal/sparkplug/decode.go`) rejects payloads above 1 MB and keeps at most `MCM_MOSQUITTO_SPARKPLUG_MAX_METRICS` metrics per payload (default 50). A payload that fails to decode keeps its topic metadata and carries no metrics.
 
+The field numbers are those of the official [`sparkplug_b.proto`](https://github.com/eclipse-tahu/tahu/blob/master/sparkplug_b/sparkplug_b.proto), and the tests decode payloads written by an external library (`internal/sparkplug/testdata/`). Metrics of type `DataSet` or `Template` are listed without a value, and array types show their raw bytes in base64. A DATA message that carries only the alias shows the alias, and no datatype when the publisher omitted it. `NaN` and infinite values are sent as text, because JSON has no number for them.
+
 ## Current limitations
 
 The following table states what is and is not supported:
