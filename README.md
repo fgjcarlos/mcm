@@ -14,7 +14,7 @@ Mosquitto remains the external MQTT broker. MCM provides the administration UI a
 
 ## Project status
 
-**Alpha — the graphical configuration MVP is not complete.** Today MCM manages MQTT users and basic ACLs, previews and applies their password/ACL files, manages the broker's MQTT listeners and its TLS certificate material, edits the general broker settings (persistence, queues, sessions and logging), manages the bridge connections to remote brokers and the plugins of the broker — including the security database of the dynamic security plugin — and provides observed traffic, broker metrics and logs, operator accounts, MFA and audit views. The advanced root `mosquitto.conf` editor supports import, draft validation, immutable review, apply and revision recovery, while the directives that are not exposed yet are not editable from the UI. `/api/v1/settings` is read-only and describes MCM settings, not the broker's full configuration.
+**Alpha. The core configuration journey is delivered: import, edit, validate, review, apply, verify and recover, tested against a real Mosquitto. Coverage is not complete**: some directives and files have no graphical control yet (see [Not available yet](#not-available-yet)), and there is no published release. Today MCM manages MQTT users and basic ACLs, previews and applies their password/ACL files, manages the broker's MQTT listeners and its TLS certificate material, edits the general broker settings (persistence, queues, sessions and logging), manages the bridge connections to remote brokers and the plugins of the broker — including the security database of the dynamic security plugin — and provides observed traffic, broker metrics and logs, operator accounts, MFA and audit views. The advanced root `mosquitto.conf` editor supports import, draft validation, immutable review, apply and revision recovery, while the directives that are not exposed yet are not editable from the UI. `/api/v1/settings` is read-only and describes MCM settings, not the broker's full configuration.
 
 ### Available today
 
@@ -38,6 +38,7 @@ Mosquitto remains the external MQTT broker. MCM provides the administration UI a
 
 | Area | Status |
 | --- | --- |
+| ACL rules | The editor does not cover every kind of native Mosquitto rule. |
 | Directives without a dedicated control | Five directives per supported version are validated and preserved but edited only in the advanced root editor: `memory_limit`, `message_size_limit`, `port`, `sys_interval` and `user`. The rest of the upstream directives are preserved byte-for-byte and are not administered. See the [support matrix](./docs/support-matrix.md). |
 | Included configuration files | `include_dir` trees are resolved and inspected on import, but the included files are not editable through the UI. |
 | Multi-broker and fleets | Deferred. |

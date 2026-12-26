@@ -6,7 +6,7 @@ Updated after the configuration epic #308 was implemented and verified.
 
 Manage the configuration of one external Mosquitto instance from the web: import, edit, validate, review, apply, verify and recover. Coverage is defined per supported broker version. The goal includes advanced directives; a version-aware advanced editor complements guided forms.
 
-The core administration journey is implemented. Epic #308 tracked its delivery and [product scope](./docs/product-scope.md) defines the acceptance contract. The exact directive coverage is published in the [support matrix](./docs/support-matrix.md).
+MCM is alpha. The core configuration journey is delivered and tested against a real Mosquitto; coverage is not complete, and [Remaining work](#remaining-work) lists the gaps. Epic #308 tracked its delivery and [product scope](./docs/product-scope.md) defines the acceptance contract. The exact directive coverage is published in the [support matrix](./docs/support-matrix.md).
 
 ## Available today
 
@@ -60,7 +60,7 @@ Every work unit of epic #308 landed behind its own pull request, verified with u
 
 ## Remaining work
 
-The core journey is delivered. The known gaps are stated in the [support matrix](./docs/support-matrix.md) and the [product scope](./docs/product-scope.md): five directives per supported version have no dedicated graphical control, the included files of an `include_dir` tree are read but not edited, and the native ACL coverage remains partial.
+The core journey is delivered. The known gaps are stated in the [support matrix](./docs/support-matrix.md) and the [product scope](./docs/product-scope.md): five directives per supported version have no dedicated graphical control, the included files of an `include_dir` tree are read but not edited, and the native ACL coverage remains partial. There is no published release yet; the open issues and their milestones are on [GitHub](https://github.com/fgjcarlos/mcm/milestones).
 
 ## Optional and deferred work
 
