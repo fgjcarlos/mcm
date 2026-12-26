@@ -31,7 +31,9 @@
 #      file whose owner or group is not the broker's user, or that is
 #      world readable. Running the broker as the writer makes every file
 #      MCM writes, 0600, already owned by the broker.
-#   4. Execs /usr/sbin/mosquitto directly. We deliberately bypass the
+#   4. Starts a loop that keeps the broker log file under
+#      MCM_BROKER_LOG_MAX_BYTES (default 10 MiB).
+#   5. Execs /usr/sbin/mosquitto directly. We deliberately bypass the
 #      official eclipse-mosquitto /docker-entrypoint.sh here because
 #      that entrypoint ALSO seeds /mosquitto/config/mosquitto.conf with
 #      its built-in anonymous-default conf BEFORE the CMD runs (Docker
@@ -59,6 +61,9 @@ BROKER_GID="${MCM_SERVICE_GID:-101}"
 BROKER_BIN="/usr/sbin/mosquitto"
 # docker-compose.prod.yml starts the broker through broker-supervisor.sh.
 LAUNCHER="${MCM_BROKER_LAUNCHER:-$BROKER_BIN}"
+# Size at which the broker log file is emptied; 0 turns the limit off.
+LOG_MAX_BYTES="${MCM_BROKER_LOG_MAX_BYTES:-10485760}"
+LOG_CHECK_SECONDS="${MCM_BROKER_LOG_CHECK_SECONDS:-10}"
 
 mkdir -p "$CONFIG_DIR"
 
@@ -159,6 +164,27 @@ LOG_FILE="$LOG_DIR/mosquitto.log"
 mkdir -p "$LOG_DIR" 2>/dev/null || true
 touch "$LOG_FILE" 2>/dev/null || true
 
+# Mosquitto never rotates its log file, which MCM reads for the Logs view.
+# This loop runs next to the broker and empties the file when it grows past
+# the limit. Nothing is lost: the broker writes the same lines to stdout,
+# which Docker keeps and rotates. Mosquitto opens the file in append mode, so
+# it goes on writing at the start of the emptied file without a reload, and
+# MCM notices that the file shrank and reads it again from the start.
+# Arguments: file, limit in bytes, seconds between checks, pid of the broker.
+# The expansions belong to the shell that runs it.
+# shellcheck disable=SC2016
+LOG_LIMITER='
+while sleep "$3" && kill -0 "$4" 2>/dev/null; do
+    size="$(stat -c %s "$1" 2>/dev/null)" || continue
+    [ "$size" -le "$2" ] || printf "%s: MCM emptied this file at %s bytes; earlier lines are in the container log\n" "$(date +%s)" "$size" > "$1"
+done'
+case "$LOG_MAX_BYTES" in
+    ""|*[!0-9]*)
+        echo "mosquitto-bootstrap: MCM_BROKER_LOG_MAX_BYTES must be a number of bytes, not '$LOG_MAX_BYTES'" >&2
+        exit 1
+        ;;
+esac
+
 # 3. Run the broker as the MCM service user. MCM writes passwd/acl 0600 as
 #    that user on every deploy apply; the files seeded above, and the data
 #    and log a broker that ran as root left on an existing volume, are
@@ -189,6 +215,9 @@ if [ "$(id -u)" -eq 0 ]; then
     chmod 600 "$CONFIG_DIR/passwd" "$CONFIG_DIR/acl" "$LOG_FILE"
     chmod 755 "$LOG_DIR"
     chown -R "$BROKER_UID:$BROKER_GID" /mosquitto/data
+    if [ "$LOG_MAX_BYTES" -gt 0 ]; then
+        su -s /bin/sh "$BROKER_USER" -c "$LOG_LIMITER" log-limiter "$LOG_FILE" "$LOG_MAX_BYTES" "$LOG_CHECK_SECONDS" "$$" >/dev/null 2>&1 &
+    fi
     # Bypass /docker-entrypoint.sh — see the file header. busybox su execs
     # the shell, which execs the broker, so the broker stays PID 1: the
     # process the reload path signals with `docker exec … kill -HUP 1`.
@@ -197,4 +226,7 @@ if [ "$(id -u)" -eq 0 ]; then
     exec su -s /bin/sh "$BROKER_USER" -c 'exec "$0" -c "$1"' "$LAUNCHER" "$CONFIG_DIR/mosquitto.conf"
 fi
 # Already started as the broker user (or a test fixture): nothing to hand over.
+if [ "$LOG_MAX_BYTES" -gt 0 ]; then
+    sh -c "$LOG_LIMITER" log-limiter "$LOG_FILE" "$LOG_MAX_BYTES" "$LOG_CHECK_SECONDS" "$$" >/dev/null 2>&1 &
+fi
 exec "$LAUNCHER" -c "$CONFIG_DIR/mosquitto.conf"
