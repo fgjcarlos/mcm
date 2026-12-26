@@ -118,8 +118,25 @@ jobs:
             COMMIT=${{ github.sha }}
             BUILD_DATE=${{ steps.meta.outputs.build_date }}
 
-      - name: The image reports the released version
-        run: docker run --rm mcm:release --version | tee /dev/stderr | grep -F "$VERSION"
+      # QEMU runs it: a build that succeeds does not prove that it starts.
+      - name: Load the arm64 image for the checks
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: prod
+          platforms: linux/arm64
+          load: true
+          tags: mcm:release-arm64
+          build-args: |
+            VERSION=${{ needs.check.outputs.version }}
+            COMMIT=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+
+      - name: Both images start and report the released version
+        run: |
+          [ "$(docker image inspect -f '{{.Architecture}}' mcm:release-arm64)" = arm64 ]
+          docker run --rm mcm:release --version | tee /dev/stderr | grep -F "$VERSION"
+          docker run --rm --platform linux/arm64 mcm:release-arm64 --version | tee /dev/stderr | grep -F "$VERSION"
 
       - name: Generate SPDX SBOM
         run: |

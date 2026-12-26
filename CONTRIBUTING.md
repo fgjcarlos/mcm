@@ -81,8 +81,8 @@ On Windows, `go test -race` requires GCC. If you are using TDM-GCC, the test may
    successful CI run. A prerelease (`v0.1.0-rc.1`) does not move `latest`.
 3. The first time only: GitHub creates the `mcm` container package as private.
    Make it public in the package settings, or nobody else can pull it.
-4. After the first release, replace the "no published image yet" notes in
-   `docs/production.md` and `site/src/pages/index.astro`.
+4. Before you tag, put the new version in the install command and the image tags
+   of `docs/production.md`: the release links to the guide of its own tag.
 
 ## Security
 
