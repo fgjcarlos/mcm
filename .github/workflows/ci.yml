@@ -1,0 +1,767 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Single image-driven job for the Docker-first pivot (#230). Builds the
+# image, smoke-runs it, then exercises Go, frontend, OpenAPI, and the
+# Astro site. No matrix, no GoReleaser, no separate lint jobs — every
+# check is a step.
+jobs:
+  image:
+    name: Image build + smoke + lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            site/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # --- Image build + smoke ---
+      # Build the dev target so the image ships docker-cli + a docker
+      # group at the host socket GID. The host GID is detected at
+      # build time so the image works on GitHub-hosted Ubuntu runners
+      # (where the socket typically lives at GID 999) and on local
+      # workstations with the conventional GID 997.
+      - name: docker buildx build (dev target)
+        env:
+          VERSION: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          DOCKER_HOST_GID=$(stat -c '%g' /var/run/docker.sock)
+          echo "Building dev target with DOCKER_HOST_GID=${DOCKER_HOST_GID}"
+          docker buildx build --load \
+            --target dev \
+            --build-arg "DOCKER_HOST_GID=${DOCKER_HOST_GID}" \
+            --build-arg "VERSION=${VERSION}" \
+            --build-arg "COMMIT=${COMMIT}" \
+            --build-arg "BUILD_DATE=${BUILD_DATE}" \
+            -t mcm:dev \
+            .
+
+      # Smoke run: build the image, mount a minimal valid YAML so the
+      # binary's --config flag resolves, and supply the secrets + bootstrap
+      # admin via env vars. The server-only binary (post #235/#238) takes
+      # --config directly with no subcommands; #231 will simplify the
+      # Dockerfile default entrypoint, after which this step can drop the
+      # --config override.
+      - name: write smoke config
+        run: |
+          cat > /tmp/mcm-smoke.yaml <<'EOF'
+          http:
+            bind_address: 0.0.0.0
+            port: 8080
+          database:
+            path: /var/lib/mcm/mcm.db
+          mosquitto:
+            host: 127.0.0.1
+            port: 1883
+          auth:
+            token_ttl: 24h
+          logging:
+            level: info
+            format: json
+          EOF
+
+      - name: docker run (smoke)
+        run: |
+          docker run -d --name mcm-smoke -p 8080:8080 \
+            -v /tmp/mcm-smoke.yaml:/etc/mcm/config.yaml:ro \
+            -e MCM_AUTH_JWT_SECRET=ci-smoke-jwt-secret-at-least-32-chars-long \
+            -e MCM_BOOTSTRAP_ADMIN_USERNAME=ci-admin \
+            -e MCM_BOOTSTRAP_ADMIN_PASSWORD=ci-admin-password-1234 \
+            mcm:dev --config /etc/mcm/config.yaml
+
+      - name: wait 5s
+        run: sleep 5
+
+      - name: curl /livez
+        run: curl -fsS http://localhost:8080/livez
+
+      - name: curl /healthz (alias)
+        run: curl -fsS http://localhost:8080/healthz
+
+      # /readyz requires the broker to be reachable. The CI smoke container
+      # does NOT run a Mosquitto sidecar, so we expect 503 ("not_ready",
+      # error="broker unavailable") and verify the response body. Post-#255
+      # the readiness handler checks both SQLite and the broker snapshot;
+      # this curl exercises the broker-unreachable path of that new logic.
+      - name: curl /readyz (expects 503 in smoke — no Mosquitto)
+        run: |
+          code=$(curl -sS -o /tmp/readyz.json -w "%{http_code}" \
+            http://localhost:8080/readyz)
+          if [ "$code" != "503" ]; then
+            echo "Expected 503 from /readyz in smoke; got $code"
+            cat /tmp/readyz.json
+            exit 1
+          fi
+          cat /tmp/readyz.json
+          echo
+          if ! grep -q '"broker unavailable"' /tmp/readyz.json; then
+            echo "Expected /readyz body to report broker unavailable"
+            cat /tmp/readyz.json
+            exit 1
+          fi
+          echo "broker-unreachable path confirmed"
+
+      - name: docker stop+rm
+        run: |
+          docker stop mcm-smoke
+          docker rm mcm-smoke
+
+      # --- E2E deploy artifact ---
+      # The e2e-deploy job below reuses the mcm:dev image built above.
+      # We `docker save` it to a directory and upload as an artifact so
+      # the dependent job can `docker load` without rebuilding the
+      # frontend (which would double the CI time).
+      #
+      # NOTE: actions/upload-artifact's `path` is a DIRECTORY, not a
+      # file. The previous PR copy said `path: /tmp/mcm-dev.tar` which
+      # made the file a subdirectory of itself; the matching download
+      # produced /tmp/mcm-dev.tar/mcm-dev.tar and `docker load -i` then
+      # failed with "is a directory". Pinned to a directory path here
+      # and the matching download path in the e2e-deploy job.
+      - name: docker save (for e2e job)
+        run: |
+          mkdir -p /tmp/mcm-dev
+          # The production image shares every layer with the dev one.
+          docker buildx build --load --target prod \
+            --build-arg "VERSION=${{ github.ref_name }}" \
+            --build-arg "COMMIT=${{ github.sha }}" \
+            -t mcm:prod .
+          docker save mcm:dev mcm:prod -o /tmp/mcm-dev/mcm-dev.tar
+
+      - name: upload e2e image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcm-dev-image
+          path: /tmp/mcm-dev
+          retention-days: 1
+
+      # Quickstart smoke (issue #274): prove the dev Compose stack supports
+      # interactive first-admin setup without bootstrap credentials. Runs in
+      # a separate Compose project so it does not collide with mcm-smoke.
+      - name: Quickstart smoke (clean clone, no env)
+        run: |
+          # Reuse the already-built mcm:dev image from the smoke step.
+          ./scripts/quickstart-smoke.sh
+
+      # --- Go ---
+      - name: go test
+        # The internal/server package needs about ten minutes under the
+        # race detector on a hosted runner, which is where the default
+        # ten-minute timeout bites. The budget is explicit so a slow
+        # runner cannot fail the build on a timeout that says nothing
+        # about the code.
+        run: go test ./... -race -count=1 -timeout 25m
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: gofmt -l .
+        # Must produce no output: every Go file is formatted.
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then
+            echo "Unformatted files:"
+            echo "$out"
+            exit 1
+          fi
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.12.2
+          args: --timeout 5m
+
+      # --- Frontend ---
+      - name: npm ci (frontend)
+        run: npm --prefix frontend ci
+
+      - name: npm run build (frontend)
+        run: npm --prefix frontend run build
+
+      - name: npm run lint (frontend)
+        run: npm --prefix frontend run lint
+
+      - name: npm run test:run (frontend)
+        run: npm --prefix frontend run test:run
+
+      # --- OpenAPI ---
+      - name: redocly lint
+        run: npx -y @redocly/cli@latest lint docs/openapi.yaml
+
+      # --- Docs coherence ---
+      # Issue #280: fail the build if active docs still reference removed
+      # CLI commands (mcm doctor / config validate / server / status /
+      # agent / backup / restore), the stale Go 1.24 baseline, the
+      # `:v<semver>` tag shape the workflow strips, or the dropped
+      # GoReleaser release tooling. ADRs explicitly marked
+      # `Status: Superseded` are exempt — they carry the historical
+      # record on purpose. See scripts/lint-docs.sh and
+      # ROADMAP.md "Historical scope".
+      - name: docs lint (removed CLI / stale versions)
+        run: bash scripts/lint-docs.sh
+
+      # Issue #397: restore.sh must fail (no SUCCESS) when a file the
+      # archive contains cannot be written. Docker is stubbed.
+      - name: restore.sh write-failure tests
+        run: bash scripts/tests/test-restore.sh
+
+      # Issue #401: a failed backup packaging must keep the previous
+      # archive intact. Docker is stubbed.
+      - name: backup.sh atomic-publish tests
+        run: bash scripts/tests/test-backup.sh
+
+      # Issue #424: shared backup helpers, including the Compose-model
+      # volume check. Docker is stubbed.
+      - name: lib-backup.sh unit tests
+        run: bash scripts/tests/test-lib-backup.sh
+
+      # What the backup captures must come back, with real Docker volumes:
+      # file ownership, private keys and missing volumes cannot be stubbed.
+      - name: backup and restore round trip
+        run: bash scripts/tests/test-backup-roundtrip.sh
+
+      # The e2e scripts must not tear down the operator's stack when they
+      # refuse to run. Docker is stubbed.
+      - name: e2e .env guard tests
+        run: bash scripts/tests/test-e2e-env-guard.sh
+
+      # Issue #465: the e2e scripts run apart from the developer's stack.
+      - name: e2e stack isolation tests
+        run: bash scripts/tests/test-e2e-isolation.sh
+
+      - name: local secrets stay ignored
+        run: bash scripts/tests/test-local-secrets-ignored.sh
+
+      - name: production broker supervisor
+        run: bash scripts/tests/test-broker-supervisor.sh
+
+      - name: release version rules
+        run: bash scripts/tests/test-release-version.sh
+
+      # --- Astro site ---
+      - name: npm ci (site)
+        run: npm --prefix site ci
+
+      - name: npm run build (site)
+        run: npm --prefix site run build
+
+  # E2E deploy flow for #275. Boots the dev Compose stack (MCM +
+  # Mosquitto), exercises the full deploy API path, and asserts the
+  # broker accepts an allowed publish and silently drops a forbidden
+  # one. The job depends on `image` and reuses the mcm:dev image via
+  # the artifact uploaded above so we do not rebuild the frontend in
+  # a second job.
+  e2e-acl-semantics:
+    name: Native ACL semantics against a live Mosquitto
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Native ACL semantics against a real broker
+        # Issue #301 acceptance criteria: the semantics MCM models are
+        # the semantics of the broker, so they are proven against a real
+        # Mosquitto 2.0 — a deny handled before a grant, the anonymous
+        # section, the pattern rules and the per-listener ACL file.
+        run: bash scripts/tests/test-e2e-acl-semantics.sh
+
+  e2e-bridges:
+    name: Bridges against live Mosquitto
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Bridges between two live brokers
+        # Issue #303 acceptance criteria: a bridge is a connection between
+        # two brokers, so the behaviour is proven against two real
+        # Mosquitto 2.0 instances — the configuration MCM renders loads in
+        # the broker, the traffic flows in both directions, and the
+        # connection recovers when the remote broker comes back.
+        run: bash scripts/tests/test-e2e-bridges.sh
+
+  e2e-dynsec:
+    name: Dynamic Security against live Mosquitto
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: pull the Mosquitto image with the dynamic security plugin
+        # The test starts the broker itself. The image is the one the
+        # repository proves the ACL and the bridge behaviour against, and
+        # it ships the dynamic security plugin MCM administers.
+        run: docker pull eclipse-mosquitto:2.0
+
+      - name: Dynamic Security against a real broker
+        # Issue #304 acceptance criteria: the dynamic security database
+        # lives in the broker and only the broker can prove that the
+        # access entries MCM writes are the ones the broker enforces and
+        # that the clients that must not reach the management channel are
+        # refused. MCM_REQUIRE_BROKER turns a missing broker into a
+        # failure, so the job cannot pass without proving anything.
+        env:
+          MCM_REQUIRE_BROKER: "1"
+        run: go test -tags integration -count=1 -v ./internal/dynsec/... ./internal/deploy/...
+
+  e2e-acl-scoped-listener:
+    name: Listener-scoped ACL rules against live Mosquitto
+    runs-on: ubuntu-latest
+    needs: image
+    if: github.event_name == 'pull_request'
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: download mcm:dev image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mcm-dev-image
+          path: /tmp/mcm-dev
+
+      - name: docker load (mcm:dev)
+        run: docker load -i /tmp/mcm-dev/mcm-dev.tar
+
+      - name: Listener-scoped ACL rules against a real broker
+        # Issue #301 acceptance criteria: a rule of the listener scope
+        # applies to its listener only. The job brings up the dev Compose
+        # stack, writes the scoped rule through the API, applies the
+        # deployment and the listener configuration, and asserts that the
+        # broker grants the scoped topic on that listener while the
+        # broker-wide access stays out of it — and the other way round.
+        run: bash scripts/tests/test-e2e-acl-scoped-listener.sh
+
+  e2e-deploy:
+    name: E2E deploy flow against live Mosquitto
+    runs-on: ubuntu-latest
+    needs: image
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: download mcm:dev image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mcm-dev-image
+          path: /tmp/mcm-dev
+
+      - name: docker load (mcm:dev)
+        run: docker load -i /tmp/mcm-dev/mcm-dev.tar
+
+      - name: scripts/e2e-deploy.sh
+        # Issue #275 acceptance criteria: prove the full MCM UI/API →
+        # Mosquitto deploy path on a live broker. The script asserts
+        # preview, apply, allowed-topic deliver, and forbidden-topic
+        # drop — see scripts/e2e-deploy.sh for the per-step invariants.
+        # mcm:dev is already loaded above (from the image job's
+        # artifact); the script must NOT rebuild it.
+        run: bash scripts/e2e-deploy.sh
+
+      - name: scripts/e2e-rollback.sh
+        # Issue #292 acceptance criteria: prove the deploy service
+        # restores the broker's ACL/passwd files from snapshot when the
+        # apply fails (e.g. docker exec kill -HUP returns non-zero
+        # because the broker container is unreachable). The script
+        # snapshots on-disk content, stops the mosquitto container,
+        # performs an apply that must fail, then asserts the on-disk
+        # files are byte-identical to the snapshot AND the broker
+        # restart serves the snapshot config.
+        run: bash scripts/e2e-rollback.sh
+
+      - name: scripts/e2e-verify.sh
+        # Issue #293 acceptance criteria: prove the deploy service only
+        # marks a deployment active_verified after the positive +
+        # negative MQTT round-trip succeeds against the live broker.
+        # The script asserts the new ACL/passwd is in effect, and that
+        # the broker stops serving the new config as soon as the broker
+        # is unreachable (verifier must catch the "broker serving OLD
+        # config" failure mode).
+        run: bash scripts/e2e-verify.sh
+
+      - name: scripts/e2e-prod.sh
+        # docker-compose.prod.yml with the production image: the stack
+        # docs/production.md tells operators to run, without the Docker
+        # socket and without root (issue #294).
+        run: bash scripts/e2e-prod.sh
+
+      - name: scripts/e2e-recovery.sh
+        # Issue #295 acceptance criteria: prove backup/restore round-trips
+        # through a full wipe. Apply a known config, backup, wipe all
+        # volumes with `docker compose down -v`, re-up, restore, then
+        # verify the original admin password still authenticates and
+        # the broker accepts the captured user with its original
+        # cleartext. This is the recovery drill operators are expected
+        # to run after every release that touches storage / server /
+        # backup code.
+        run: bash scripts/e2e-recovery.sh
+
+      - name: scripts/e2e-broker-config.sh
+        # Issue #298 acceptance criteria: prove the broker-config
+        # surface end-to-end on the dev stack with
+        # MCM_MOSQUITTO_CONFIG_DIR set (the script exports the default).
+        # The script asserts import round-trips the conf byte-exact,
+        # adoption is recorded, apply reaches active_verified with the
+        # on-disk hash matching the rendered hash, and an external edit
+        # is detected as drift on the next import.
+        run: bash scripts/e2e-broker-config.sh
+
+  e2e-listeners:
+    needs: image
+    if: github.event_name == 'pull_request'
+    timeout-minutes: 6
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+      - name: download mcm:dev image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mcm-dev-image
+          path: /tmp/mcm-dev
+      - name: docker load (mcm:dev)
+        run: docker load -i /tmp/mcm-dev/mcm-dev.tar
+      - name: Mosquitto bootstrap regression
+        run: bash scripts/tests/test-mosquitto-bootstrap.sh
+      - name: Compose broker persistence regression
+        # Issue #423: both stacks keep /mosquitto/data in a named volume.
+        run: bash scripts/tests/test-compose-prod.sh
+      - name: Generate listener e2e compose override
+        run: |
+          cat > /tmp/docker-compose.e2e.yml <<EOF
+          services:
+            mosquitto:
+              image: eclipse-mosquitto:2.0
+              ports:
+                - "1883:1883"
+                - "9001:9001"
+                - "1884:1884"
+            mcm:
+              image: mcm:dev
+              environment:
+                MCM_MOSQUITTO_COMPOSE_PATH: /tmp/docker-compose.e2e.yml
+              volumes:
+                - /tmp/docker-compose.e2e.yml:/tmp/docker-compose.e2e.yml:ro
+          EOF
+      - name: Validate listener restart prerequisites
+        run: |
+          docker run --rm --entrypoint docker mcm:dev compose version
+          # Validate the merge of the repo dev compose, this override and the
+          # e2e overlay. The override is intentionally minimal so it inherits
+          # image/build/volumes from the base; MCM reads its ports, and
+          # docker-compose.e2e.yml replaces what is published.
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack listeners /tmp/docker-compose.e2e.yml
+          docker compose config --quiet
+      - name: Start mcm + mosquitto
+        env:
+          MCM_AUTH_JWT_SECRET: ci-smoke-jwt-secret-at-least-32-chars-long
+          MCM_BOOTSTRAP_ADMIN_USERNAME: admin
+          MCM_BOOTSTRAP_ADMIN_PASSWORD: ci-admin-password-1234
+          # Issue #299: enable the listener conf writer so the listener
+          # preview/apply flow can splice new listener directives into
+          # the shared /mosquitto/config/mosquitto.conf. Without this
+          # variable the writer is inactive and the broker never picks
+          # up the new ports on restart.
+          MCM_MOSQUITTO_CONFIG_DIR: /var/lib/mosquitto-config
+        run: |
+          # The MCM container reaches the Docker daemon through the host's
+          # socket group. The image bakes the conventional GID 999 at build
+          # time, but this runner's socket can live under another GID.
+          export DOCKER_HOST_GID=$(stat -c '%g' /var/run/docker.sock)
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack listeners /tmp/docker-compose.e2e.yml
+          docker compose up --no-build -d
+          # wait for mcm; authenticate with the explicit CI fixture credentials
+          for i in $(seq 1 30); do
+            sleep 1
+            if curl -fsS http://127.0.0.1:${MCM_PORT}/livez >/dev/null; then break; fi
+          done
+          ADMIN_PASS="$MCM_BOOTSTRAP_ADMIN_PASSWORD"
+          LOGIN=$(curl -sS -X POST http://127.0.0.1:${MCM_PORT}/api/v1/auth/login \
+            -H 'Content-Type: application/json' \
+            -d "{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}")
+          MCM_AUTH_TOKEN=$(echo "$LOGIN" | jq -r .token)
+          if [ -z "$MCM_AUTH_TOKEN" ] || [ "$MCM_AUTH_TOKEN" = "null" ]; then
+            echo "Could not extract JWT"; exit 1
+          fi
+          echo "MCM_AUTH_TOKEN=$MCM_AUTH_TOKEN" >> $GITHUB_ENV
+          echo "MCM_MOSQUITTO_COMPOSE_PATH=/tmp/docker-compose.e2e.yml" \
+            >> $GITHUB_ENV
+      - name: Run listener e2e script
+        env:
+          # scripts/mfa-step-up.sh confirms the administrator with it.
+          MCM_BOOTSTRAP_ADMIN_PASSWORD: ci-admin-password-1234
+        run: bash scripts/e2e-listeners.sh
+      - name: Cleanup
+        if: always()
+        run: |
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack listeners /tmp/docker-compose.e2e.yml
+          docker compose down -v
+
+  e2e-broker-settings:
+    needs: image
+    if: github.event_name == 'pull_request'
+    timeout-minutes: 6
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+      - name: download mcm:dev image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mcm-dev-image
+          path: /tmp/mcm-dev
+      - name: docker load (mcm:dev)
+        run: docker load -i /tmp/mcm-dev/mcm-dev.tar
+      - name: Start mcm + mosquitto
+        env:
+          MCM_AUTH_JWT_SECRET: ci-smoke-jwt-secret-at-least-32-chars-long
+          MCM_BOOTSTRAP_ADMIN_USERNAME: admin
+          MCM_BOOTSTRAP_ADMIN_PASSWORD: ci-admin-password-1234
+          # Issue #302: the settings editor writes mosquitto.conf, so MCM
+          # must know where the broker keeps it. The variable points at
+          # the named volume the broker reads.
+          MCM_MOSQUITTO_CONFIG_DIR: /var/lib/mosquitto-config
+        run: |
+          # The MCM container reaches the Docker daemon through the host's
+          # socket group. The image bakes the conventional GID 999 at build
+          # time, but this runner's socket can live under another GID.
+          export DOCKER_HOST_GID=$(stat -c '%g' /var/run/docker.sock)
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack broker-settings
+          docker compose up --no-build -d
+          for i in $(seq 1 30); do
+            sleep 1
+            if curl -fsS http://127.0.0.1:${MCM_PORT}/livez >/dev/null; then break; fi
+          done
+          ADMIN_PASS="$MCM_BOOTSTRAP_ADMIN_PASSWORD"
+          LOGIN=$(curl -sS -X POST http://127.0.0.1:${MCM_PORT}/api/v1/auth/login \
+            -H 'Content-Type: application/json' \
+            -d "{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}")
+          MCM_AUTH_TOKEN=$(echo "$LOGIN" | jq -r .token)
+          if [ -z "$MCM_AUTH_TOKEN" ] || [ "$MCM_AUTH_TOKEN" = "null" ]; then
+            echo "Could not extract JWT"; exit 1
+          fi
+          echo "MCM_AUTH_TOKEN=$MCM_AUTH_TOKEN" >> $GITHUB_ENV
+      - name: Run broker settings e2e script
+        # Issue #302 acceptance criteria: prove the settings surface
+        # end-to-end on the dev stack. The script asserts the catalog
+        # describes the fields, an out-of-range value is refused, the
+        # preview reports the changed directive and a reload, the apply
+        # writes the file, the settings read the value back and saving
+        # the unchanged settings leaves the file alone.
+        env:
+          # scripts/mfa-step-up.sh confirms the administrator with it.
+          MCM_BOOTSTRAP_ADMIN_PASSWORD: ci-admin-password-1234
+        run: bash scripts/e2e-broker-settings.sh
+      - name: Cleanup
+        if: always()
+        run: |
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack broker-settings
+          docker compose down -v
+
+  e2e-broker-observability:
+    needs: image
+    if: github.event_name == 'pull_request'
+    timeout-minutes: 6
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+      - name: download mcm:dev image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mcm-dev-image
+          path: /tmp/mcm-dev
+      - name: docker load (mcm:dev)
+        run: docker load -i /tmp/mcm-dev/mcm-dev.tar
+      - name: Start mcm + mosquitto
+        env:
+          MCM_AUTH_JWT_SECRET: ci-smoke-jwt-secret-at-least-32-chars-long
+        run: |
+          # The MCM container reaches the Docker daemon through the host's
+          # socket group. The image bakes the conventional GID 999 at build
+          # time, but this runner's socket can live under another GID.
+          export DOCKER_HOST_GID=$(stat -c '%g' /var/run/docker.sock)
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack broker-observability
+          docker compose up --no-build -d
+      - name: Run broker observability e2e script
+        # Exercise live TCP/MQTT, explicit $SYS metrics, broker-owned log
+        # ingestion and the readiness/diagnostics contract against Mosquitto.
+        run: bash scripts/e2e-broker-observability.sh
+      - name: Cleanup
+        if: always()
+        run: |
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack broker-observability
+          docker compose down -v
+
+  e2e-broker-tls:
+    needs: image
+    if: github.event_name == 'pull_request'
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+      - name: download mcm:dev image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mcm-dev-image
+          path: /tmp/mcm-dev
+      - name: docker load (mcm:dev)
+        run: docker load -i /tmp/mcm-dev/mcm-dev.tar
+      - name: Generate broker TLS e2e compose override
+        run: |
+          cat > /tmp/docker-compose.e2e.yml <<EOF_OVERRIDE
+          services:
+            mosquitto:
+              image: eclipse-mosquitto:2.0
+              ports:
+                - "1883:1883"
+                - "9001:9001"
+                - "8883:8883"
+                - "8884:8884"
+            mcm:
+              image: mcm:dev
+              environment:
+                MCM_MOSQUITTO_COMPOSE_PATH: /tmp/docker-compose.e2e.yml
+                # Issue #300: the certificate surface writes the broker
+                # material under the shared configuration volume and the
+                # listener renderer points the broker at the broker side
+                # of that same volume.
+                MCM_MOSQUITTO_CONFIG_DIR: /var/lib/mosquitto-config
+                MCM_MOSQUITTO_BROKER_CONFIG_DIR: /mosquitto/config
+              volumes:
+                - /tmp/docker-compose.e2e.yml:/tmp/docker-compose.e2e.yml:ro
+          EOF_OVERRIDE
+      - name: Validate the compose merge
+        run: |
+          docker run --rm --entrypoint docker mcm:dev compose version
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack broker-tls /tmp/docker-compose.e2e.yml
+          docker compose config --quiet
+      - name: Start mcm + mosquitto
+        env:
+          MCM_AUTH_JWT_SECRET: ci-smoke-jwt-secret-at-least-32-chars-long
+          MCM_BOOTSTRAP_ADMIN_USERNAME: admin
+          MCM_BOOTSTRAP_ADMIN_PASSWORD: ci-admin-password-1234
+        run: |
+          # The MCM container reaches the Docker daemon through the host's
+          # socket group. The image bakes the conventional GID 999 at build
+          # time, but this runner's socket can live under another GID.
+          export DOCKER_HOST_GID=$(stat -c '%g' /var/run/docker.sock)
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack broker-tls /tmp/docker-compose.e2e.yml
+          docker compose up --no-build -d
+          for i in $(seq 1 30); do
+            sleep 1
+            if curl -fsS http://127.0.0.1:${MCM_PORT}/livez >/dev/null; then break; fi
+          done
+          ADMIN_PASS="$MCM_BOOTSTRAP_ADMIN_PASSWORD"
+          LOGIN=$(curl -sS -X POST http://127.0.0.1:${MCM_PORT}/api/v1/auth/login \
+            -H 'Content-Type: application/json' \
+            -d "{\"username\":\"admin\",\"password\":\"$ADMIN_PASS\"}")
+          MCM_AUTH_TOKEN=$(echo "$LOGIN" | jq -r .token)
+          if [ -z "$MCM_AUTH_TOKEN" ] || [ "$MCM_AUTH_TOKEN" = "null" ]; then
+            echo "Could not extract JWT"; exit 1
+          fi
+          echo "MCM_AUTH_TOKEN=$MCM_AUTH_TOKEN" >> $GITHUB_ENV
+      - name: Run broker TLS e2e script
+        # Issue #300 acceptance criteria: prove the certificate surface
+        # end to end. The script uploads real material, activates it,
+        # serves it on a plain TLS and on a mutual TLS listener, rotates
+        # it under a new authority, recovers from an activation the
+        # broker rejects, reports an expiring certificate and proves the
+        # private key never reaches an API response, the rendered
+        # configuration or the MCM logs.
+        env:
+          # scripts/mfa-step-up.sh confirms the administrator with it.
+          MCM_BOOTSTRAP_ADMIN_PASSWORD: ci-admin-password-1234
+        run: bash scripts/e2e-broker-tls.sh
+      - name: Cleanup
+        if: always()
+        run: |
+          source scripts/lib-e2e-stack.sh
+          use_e2e_stack broker-tls /tmp/docker-compose.e2e.yml
+          docker compose down -v
+
+  e2e-configuration-ui:
+    name: Configuration journey in a real browser
+    needs: image
+    if: github.event_name == 'pull_request'
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: npm ci (frontend)
+        run: npm --prefix frontend ci
+
+      - name: install Chromium for Playwright
+        # The journey drives the real UI, so the browser and its system
+        # libraries are needed. The path must match the one the runner
+        # script exports.
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/frontend/node_modules/.cache/ms-playwright
+        run: npm --prefix frontend exec -- playwright install --with-deps chromium
+
+      - name: scripts/e2e-configuration-ui.sh
+        # Issue #305 acceptance criteria: prove the complete journey —
+        # import, edit, validate, review, apply, export/import a copy and
+        # recover — in a real browser against a real Mosquitto, without
+        # hand-editing any broker file. The fixture owns one disposable
+        # broker container and never touches the shared Compose stack.
+        run: bash scripts/e2e-configuration-ui.sh

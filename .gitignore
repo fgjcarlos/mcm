@@ -1,0 +1,55 @@
+# Build outputs
+bin/
+# Locally built binaries dropped at the repo root (e.g. `go build ./cmd/...`)
+/mcm
+frontend/dist/*
+!frontend/dist/index.html
+frontend/node_modules/
+
+# Local secrets: deployment variables, Compose overrides and the archives
+# `task backup` writes (database, JWT secret and password hashes).
+.env
+.env.*
+!.env.example
+docker-compose.override.yml
+/backups/
+
+# Go test artifacts
+*.test
+coverage.out
+# Local Pi runtime state
+.atl/
+
+# Local tooling state
+# Git worktrees of the sibling branches, checked out next to the repo.
+.worktrees/
+# The code graph index of the local codegraph daemon.
+.codegraph/
+# Local task notes of the working session.
+odd/
+
+# Local Pi runtime state (project-scoped subagents and their model profiles).
+.pi/
+
+# Impeccable ephemeral output, runtime state, and per-dev overrides.
+# Shared artifacts stay tracked: config.json, live/config.json,
+# design.json, surfaces/*.md, critique/*.md.
+# impeccable-ignore-start
+**/.impeccable/config.local.json
+**/.impeccable/hook.cache.json
+**/.impeccable/hook.pending.json
+**/.impeccable/*.png
+**/.impeccable/review/
+**/.impeccable/questions/
+**/.impeccable/live/server.json
+**/.impeccable/live/sessions/
+**/.impeccable/live/previews/
+**/.impeccable/live/annotations/
+**/.impeccable/live/cache/
+**/.impeccable/live/manual-edit-apply-transaction.json
+**/.impeccable/live/manual-edit-events.jsonl
+**/.impeccable/live/manual-edit-evidence/
+**/.impeccable/live/pending-manual-edits.json
+**/.impeccable/live/deferred-svelte-component-accepts.json
+**/.impeccable/live/*.png
+# impeccable-ignore-end

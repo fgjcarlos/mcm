@@ -1,0 +1,41 @@
+name: fuzz
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { package: acl, target: FuzzValidateTopicFilter }
+          - { package: acl, target: FuzzValidateRule }
+          - { package: schema, target: FuzzValidateSchemaDocument }
+          - { package: schema, target: FuzzValidateJSONPayload }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Fuzz
+        run: |
+          # `go test -fuzz` passes when nothing matches, so a renamed target
+          # would look like a clean run.
+          go test -list '^${{ matrix.target }}$' ./internal/${{ matrix.package }}/ | grep -qx '${{ matrix.target }}'
+          go test -run '^$' -fuzz='^${{ matrix.target }}$' -fuzztime=60s ./internal/${{ matrix.package }}/
+      - name: Upload the failing input
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failure-${{ matrix.target }}
+          path: internal/${{ matrix.package }}/testdata/fuzz/
+          if-no-files-found: ignore
