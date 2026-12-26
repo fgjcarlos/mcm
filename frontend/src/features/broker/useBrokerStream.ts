@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { authenticatedFetch } from '../api/client'
 
 export type SparkplugMetadata = {
@@ -152,6 +152,11 @@ function factsFromStatus(status: StatusResponse, current: BrokerStatusFacts): Br
 }
 
 export const trafficWindowSeconds = 300
+// How often the traffic metrics are rebuilt, so that messages leave the
+// window even when no new one arrives.
+export const trafficRefreshMs = 10_000
+// Upper bound of the messages remembered to count the window.
+const maxTrafficEvents = 50_000
 // How many of the newest entries each live view keeps in memory.
 export const liveTopicWindow = 20
 export const liveLogWindow = 100
@@ -176,11 +181,38 @@ export function useBrokerStream(token: string, onLogout: () => void) {
   const [liveTrafficMetrics, setLiveTrafficMetrics] = useState<BrokerTrafficMetrics>(emptyTrafficMetrics)
   const [logs, setLogs] = useState<LiveBrokerLog[]>([])
   const [statusFacts, setStatusFacts] = useState<BrokerStatusFacts>({ load: 'loading' })
-  const liveTrafficEvents = useRef<TopicMessage[]>([])
+  // What the traffic metrics are built from: the last snapshot of the server
+  // and the messages received since, oldest first.
+  const trafficSnapshot = useRef<BrokerTrafficMetrics>(emptyTrafficMetrics)
+  const liveTrafficEvents = useRef<TrafficEvent[]>([])
+  // Server clock minus browser clock. Every timestamp here is the server's,
+  // so the window must not move with a browser whose clock is wrong.
+  const serverClockOffset = useRef(0)
   // Next LiveEntry id per stream: incremented by exactly one per arrival and
   // never reset while mounted (see LiveEntry).
   const nextTopicId = useRef(1)
   const nextLogId = useRef(1)
+
+  const refreshTraffic = useCallback(() => {
+    const now = Date.now() + serverClockOffset.current
+    liveTrafficEvents.current = pruneTrafficEvents(liveTrafficEvents.current, now)
+    const next = buildTrafficMetrics(liveTrafficEvents.current, trafficSnapshot.current, now)
+    // Nothing moves in an empty window: skip the render.
+    setLiveTrafficMetrics((current) => (current.message_count === 0 && next.message_count === 0 && current.persistence === next.persistence ? current : next))
+  }, [])
+
+  const anchorTraffic = useCallback((traffic?: BrokerTrafficMetrics) => {
+    const snapshot = withSnapshotAt(traffic ?? emptyTrafficMetrics)
+    const snapshotMs = Date.parse(snapshot.snapshot_at ?? '')
+    serverClockOffset.current = Number.isFinite(snapshotMs) ? snapshotMs - Date.now() : 0
+    trafficSnapshot.current = snapshot
+    refreshTraffic()
+  }, [refreshTraffic])
+
+  useEffect(() => {
+    const timer = setInterval(refreshTraffic, trafficRefreshMs)
+    return () => clearInterval(timer)
+  }, [refreshTraffic])
 
   useEffect(() => {
     let cancelled = false
@@ -188,22 +220,18 @@ export function useBrokerStream(token: string, onLogout: () => void) {
       .then((response) => (response.ok ? response.json() : Promise.reject(new Error('status request failed'))))
       .then((status: StatusResponse) => {
         if (cancelled) return
-        const traffic = withSnapshotAt(status.broker.metrics.traffic ?? emptyTrafficMetrics)
         setBrokerStatus(status.broker.status)
         setStatusFacts((current) => factsFromStatus(status, current))
-        setLiveTrafficMetrics(liveTrafficEvents.current.length > 0 ? buildTrafficMetrics(liveTrafficEvents.current, traffic) : traffic)
+        anchorTraffic(status.broker.metrics.traffic)
       })
       .catch(() => {
-        if (!cancelled) {
-          setStatusFacts(markStatusUnreadable)
-          setLiveTrafficMetrics(liveTrafficEvents.current.length > 0 ? buildTrafficMetrics(liveTrafficEvents.current, emptyTrafficMetrics) : emptyTrafficMetrics)
-        }
+        if (!cancelled) setStatusFacts(markStatusUnreadable)
       })
 
     return () => {
       cancelled = true
     }
-  }, [token, onLogout])
+  }, [token, onLogout, anchorTraffic])
 
   useEffect(() => {
     // Exponential backoff constants
@@ -223,16 +251,13 @@ export function useBrokerStream(token: string, onLogout: () => void) {
         .then((response) => (response.ok ? response.json() : Promise.reject(new Error('status request failed'))))
         .then((status: StatusResponse) => {
           if (destroyed) return
-          const traffic = withSnapshotAt(status.broker.metrics.traffic ?? emptyTrafficMetrics)
           setBrokerStatus(status.broker.status)
           setStatusFacts((current) => factsFromStatus(status, current))
-          setLiveTrafficMetrics(liveTrafficEvents.current.length > 0 ? buildTrafficMetrics(liveTrafficEvents.current, traffic) : traffic)
+          anchorTraffic(status.broker.metrics.traffic)
         })
         .catch(() => {
-          if (!destroyed) {
-            setStatusFacts(markStatusUnreadable)
-            setLiveTrafficMetrics(liveTrafficEvents.current.length > 0 ? buildTrafficMetrics(liveTrafficEvents.current, emptyTrafficMetrics) : emptyTrafficMetrics)
-          }
+          // The previous snapshot stays: it leaves the window by itself.
+          if (!destroyed) setStatusFacts(markStatusUnreadable)
         })
     }
 
@@ -297,7 +322,7 @@ export function useBrokerStream(token: string, onLogout: () => void) {
           }
           if (event.type === 'topic_message' && event.topic && event.source === 'observed') {
             const topicEvent = event as TopicMessage
-            liveTrafficEvents.current = pruneTrafficEvents([topicEvent, ...liveTrafficEvents.current])
+            liveTrafficEvents.current.push({ topic: topicEvent.topic, observed_at: topicEvent.observed_at })
             const liveTopic = { ...topicEvent, id: nextTopicId.current++ }
             setTopics((current) => [liveTopic, ...current].slice(0, liveTopicWindow))
             setStatusFacts((current) => ({ ...current, lastMessageAt: laterTime(current.lastMessageAt, meaningfulTime(topicEvent.observed_at)) }))
@@ -326,7 +351,7 @@ export function useBrokerStream(token: string, onLogout: () => void) {
       currentSocket?.close()
       currentSocket = null
     }
-  }, [token, onLogout])
+  }, [token, onLogout, anchorTraffic])
 
   const uniqueTopicCount = useMemo(() => new Set(topics.map((topic) => topic.topic)).size, [topics])
 
@@ -342,13 +367,38 @@ export function useBrokerStream(token: string, onLogout: () => void) {
   }
 }
 
-export function pruneTrafficEvents(events: TopicMessage[]) {
-  const cutoff = Date.now() - trafficWindowSeconds * 1000
-  return events.filter((event) => new Date(event.observed_at).getTime() >= cutoff).slice(0, 5000)
+// The part of a message the traffic metrics need.
+export type TrafficEvent = Pick<TopicMessage, 'topic' | 'observed_at'>
+
+export function pruneTrafficEvents(events: TrafficEvent[], now: number) {
+  const cutoff = now - trafficWindowSeconds * 1000
+  return events.filter((event) => new Date(event.observed_at).getTime() >= cutoff).slice(-maxTrafficEvents)
 }
 
-export function buildTrafficMetrics(events: TopicMessage[], base: BrokerTrafficMetrics): BrokerTrafficMetrics {
-  const pruned = pruneTrafficEvents(events)
+// What is left in the window of a snapshot the server took earlier. The
+// server only sends counts per minute, so a minute counts until all of it is
+// outside the window, and the topics, which carry no times, shrink in
+// proportion.
+function remainingSnapshot(base: BrokerTrafficMetrics, now: number): BrokerTrafficMetrics {
+  const cutoff = now - trafficWindowSeconds * 1000
+  const expired = base.rate_points
+    .filter((point) => new Date(point.timestamp).getTime() + 60_000 <= cutoff)
+    .reduce((total, point) => total + point.count, 0)
+  const age = base.snapshot_at ? now - new Date(base.snapshot_at).getTime() : 0
+  const remaining = age >= trafficWindowSeconds * 1000 ? 0 : Math.max(0, base.message_count - expired)
+  if (remaining === base.message_count) return base
+  const share = remaining / base.message_count
+  return {
+    ...base,
+    message_count: remaining,
+    rate_points: remaining === 0 ? [] : base.rate_points,
+    top_topics: base.top_topics.map((item) => ({ ...item, count: Math.round(item.count * share) })).filter((item) => item.count > 0),
+  }
+}
+
+export function buildTrafficMetrics(events: TrafficEvent[], snapshot: BrokerTrafficMetrics, now: number): BrokerTrafficMetrics {
+  const base = remainingSnapshot(snapshot, now)
+  const pruned = pruneTrafficEvents(events, now)
   const topicCounts = new Map<string, number>()
   const bucketCounts = new Map<number, number>()
   let messageCount = base.message_count
@@ -365,11 +415,11 @@ export function buildTrafficMetrics(events: TopicMessage[], base: BrokerTrafficM
     bucketCounts.set(observedAt.getTime(), (bucketCounts.get(observedAt.getTime()) ?? 0) + 1)
   })
 
-  const now = new Date()
-  now.setSeconds(0, 0)
+  const currentMinute = new Date(now)
+  currentMinute.setSeconds(0, 0)
   const ratePoints: BrokerRatePoint[] = []
   for (let offset = Math.floor(trafficWindowSeconds / 60); offset >= 0; offset -= 1) {
-    const timestamp = new Date(now.getTime() - offset * 60_000)
+    const timestamp = new Date(currentMinute.getTime() - offset * 60_000)
     ratePoints.push({ timestamp: timestamp.toISOString(), count: bucketCounts.get(timestamp.getTime()) ?? 0 })
   }
 
@@ -385,7 +435,8 @@ export function buildTrafficMetrics(events: TopicMessage[], base: BrokerTrafficM
     message_rate_per_minute: messageCount / (trafficWindowSeconds / 60),
     rate_points: ratePoints,
     top_topics: topTopics,
-    top_clients_available: false,
+    // The clients of the snapshot do not account for the live messages.
+    top_clients_available: pruned.length === 0 && base.top_clients_available,
     top_clients_note: base.top_clients_note || defaultClientNote,
   }
 }
@@ -394,6 +445,8 @@ function withSnapshotAt(metrics: BrokerTrafficMetrics): BrokerTrafficMetrics {
   return metrics.snapshot_at ? metrics : { ...metrics, snapshot_at: new Date().toISOString() }
 }
 
+// Counts one message without rebuilding the window. Nothing expires here:
+// the periodic rebuild takes out what left it.
 export function addTopicEventToTrafficMetrics(base: BrokerTrafficMetrics, event: TopicMessage): BrokerTrafficMetrics {
   if (!isAfterSnapshot(event, base)) return base
 
@@ -434,7 +487,7 @@ export function addTopicEventToTrafficMetrics(base: BrokerTrafficMetrics, event:
   }
 }
 
-function isAfterSnapshot(event: TopicMessage, base: BrokerTrafficMetrics) {
+function isAfterSnapshot(event: TrafficEvent, base: BrokerTrafficMetrics) {
   const snapshotMs = base.snapshot_at ? new Date(base.snapshot_at).getTime() : Number.NEGATIVE_INFINITY
   const observedMs = new Date(event.observed_at).getTime()
   return Number.isFinite(observedMs) && (!Number.isFinite(snapshotMs) || observedMs > snapshotMs)

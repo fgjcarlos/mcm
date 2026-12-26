@@ -237,6 +237,7 @@ describe('traffic metric accumulation (issue #170)', () => {
         topicMessage('factory/line-2/pressure', '2026-01-01T00:02:01.000Z'),
       ],
       baseTrafficMetrics(),
+      Date.now(),
     )
 
     expect(metrics.message_count).toBe(7)
@@ -265,6 +266,38 @@ describe('traffic metric accumulation (issue #170)', () => {
       count: 5,
       percentage: (5 * 100) / 7,
     })
+  })
+})
+
+describe('traffic window expiry', () => {
+  // The snapshot: 2 messages at 00:01, 4 at 00:02, taken at 00:02:00.
+  const at = (time: string) => Date.parse(`2026-01-01T${time}.000Z`)
+
+  it('takes the snapshot out minute by minute', () => {
+    expect(buildTrafficMetrics([], baseTrafficMetrics(), at('00:06:59')).message_count).toBe(6)
+
+    // 00:01 is completely out of the window; its two messages go, and the
+    // topics shrink in proportion (4 of 6 left).
+    const afterFirst = buildTrafficMetrics([], { ...baseTrafficMetrics(), snapshot_at: '2026-01-01T00:02:30.000Z' }, at('00:07:00'))
+    expect(afterFirst.message_count).toBe(4)
+    expect(afterFirst.message_rate_per_minute).toBe(0.8)
+    expect(afterFirst.top_topics).toEqual([{ name: 'factory/line-1/temperature', count: 3, percentage: 75 }])
+
+    const empty = buildTrafficMetrics([], baseTrafficMetrics(), at('00:07:00'))
+    expect(empty.message_count).toBe(0)
+    expect(empty.message_rate_per_minute).toBe(0)
+    expect(empty.top_topics).toEqual([])
+    expect(empty.rate_points.every((point) => point.count === 0)).toBe(true)
+  })
+
+  it('takes live messages out five minutes after each one', () => {
+    const events = [
+      topicMessage('a', '2026-01-01T00:03:00.000Z'),
+      topicMessage('b', '2026-01-01T00:04:00.000Z'),
+    ]
+    expect(buildTrafficMetrics(events, emptyTrafficMetrics, at('00:08:00')).message_count).toBe(2)
+    expect(buildTrafficMetrics(events, emptyTrafficMetrics, at('00:08:01')).top_topics).toEqual([{ name: 'b', count: 1, percentage: 100 }])
+    expect(buildTrafficMetrics(events, emptyTrafficMetrics, at('00:09:01')).message_count).toBe(0)
   })
 })
 
@@ -344,6 +377,28 @@ describe('useBrokerStream — reconnect behaviour (issue #169)', () => {
       { name: 'factory/line-2/pressure', count: 1, percentage: (1 * 100) / 7 },
     ])
     expect(result.current.liveTrafficMetrics.rate_points.find((point) => point.timestamp === '2026-01-01T00:02:00.000Z')?.count).toBe(5)
+  })
+
+  // The browser clock is an hour ahead in the second case: the window follows
+  // the clock of the server, which stamps every message.
+  it.each(['2026-01-01T00:02:00.000Z', '2026-01-01T01:02:00.000Z'])('drops to zero when the traffic stops (browser clock %s)', async (browserClock) => {
+    vi.setSystemTime(new Date(browserClock))
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(statusResponse(baseTrafficMetrics()))))
+    const { result } = renderHook(() => useBrokerStream('tok', noopLogout))
+    await act(async () => {})
+    await act(async () => {
+      MockWebSocket.instances[0]!.open()
+      MockWebSocket.instances[0]!.message(topicMessage('factory/line-1/temperature', '2026-01-01T00:02:20.000Z'))
+    })
+    expect(result.current.liveTrafficMetrics.message_count).toBe(7)
+
+    await act(async () => { vi.advanceTimersByTime(4 * 60_000) })
+    expect(result.current.liveTrafficMetrics.message_count).toBe(7)
+
+    await act(async () => { vi.advanceTimersByTime(90_000) })
+    expect(result.current.liveTrafficMetrics.message_count).toBe(0)
+    expect(result.current.liveTrafficMetrics.message_rate_per_minute).toBe(0)
+    expect(result.current.liveTrafficMetrics.top_topics).toEqual([])
   })
 
   // -------------------------------------------------------------------------
