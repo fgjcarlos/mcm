@@ -3,11 +3,13 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestRequestBodyLimitLoginReturns413 verifies that an oversized body sent to the
@@ -352,5 +354,33 @@ func TestPanicRecoveryAnswersWithJSONError(t *testing.T) {
 	// the client.
 	if strings.Contains(rec.Body.String(), "hunter2") {
 		t.Fatalf("the panic leaked into the response: %s", rec.Body.String())
+	}
+}
+
+// A slow apply must answer after the write timeout of the server, with its
+// request context alive after the read timeout.
+func TestWithLongResponseOutlivesTheServerTimeouts(t *testing.T) {
+	t.Parallel()
+	slow := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		time.Sleep(400 * time.Millisecond)
+		if err := r.Context().Err(); err != nil {
+			t.Errorf("request context ended: %v", err)
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "rolled_back"})
+	})
+	server := httptest.NewUnstartedServer(withRequestLogging(withLongResponse(slow), nil, nil, nil))
+	server.Config.ReadTimeout = 100 * time.Millisecond
+	server.Config.WriteTimeout = 100 * time.Millisecond
+	server.Start()
+	t.Cleanup(server.Close)
+
+	response, err := http.Post(server.URL, "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("the slow request got no answer: %v", err)
+	}
+	defer response.Body.Close() //nolint:errcheck
+	if response.StatusCode != http.StatusOK {
+		t.Errorf("status = %d, want 200", response.StatusCode)
 	}
 }

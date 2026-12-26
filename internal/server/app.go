@@ -494,20 +494,20 @@ func (a *App) Handler() http.Handler {
 		dAPI := &deployAPI{svc: a.deploySvc}
 		mux.Handle("GET /api/v1/deployments", a.requireRole(auth.RoleAuditor, http.HandlerFunc(dAPI.handleList)))
 		mux.Handle("POST /api/v1/deployments/preview", a.requireRole(auth.RoleOperator, http.HandlerFunc(dAPI.handlePreview)))
-		mux.Handle("POST /api/v1/deployments/apply", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(dAPI.handleApply))))
+		mux.Handle("POST /api/v1/deployments/apply", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(withLongResponse(http.HandlerFunc(dAPI.handleApply)))))
 	}
 	if a.listenerSvc != nil {
 		lAPI := &listenerAPI{svc: a.listenerSvc}
 		mux.Handle("GET /api/v1/listeners", a.requireRole(auth.RoleViewer, http.HandlerFunc(lAPI.handleList)))
 		mux.Handle("POST /api/v1/listeners/preview", a.requireRole(auth.RoleOperator, http.HandlerFunc(lAPI.handlePreview)))
-		mux.Handle("POST /api/v1/listeners/apply", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(lAPI.handleApply))))
+		mux.Handle("POST /api/v1/listeners/apply", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(withLongResponse(http.HandlerFunc(lAPI.handleApply)))))
 	}
 	if a.certificateSvc != nil {
 		cAPI := &certificateAPI{svc: a.certificateSvc}
 		mux.Handle("GET /api/v1/broker/certificates", a.requireRole(auth.RoleAuditor, http.HandlerFunc(cAPI.handleList)))
 		mux.Handle("POST /api/v1/broker/certificates/profiles/{name}/revisions", a.requireRole(auth.RoleOperator, http.HandlerFunc(cAPI.handleCreateRevision)))
 		mux.Handle("POST /api/v1/broker/certificates/preview", a.requireRole(auth.RoleOperator, http.HandlerFunc(cAPI.handlePreview)))
-		mux.Handle("POST /api/v1/broker/certificates/apply", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(cAPI.handleApply))))
+		mux.Handle("POST /api/v1/broker/certificates/apply", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(withLongResponse(http.HandlerFunc(cAPI.handleApply)))))
 	}
 	{
 		bAPI := a.brokerConfigAPI()
@@ -515,7 +515,7 @@ func (a *App) Handler() http.Handler {
 		mux.Handle("POST /api/v1/broker/config/import", a.requireRole(auth.RoleOperator, http.HandlerFunc(bAPI.handleImport)))
 		mux.Handle("POST /api/v1/broker/config/preview", a.requireRole(auth.RoleOperator, http.HandlerFunc(bAPI.handleImport)))
 		mux.Handle("POST /api/v1/broker/config/adopt", a.requireRole(auth.RoleAdmin, http.HandlerFunc(bAPI.handleAdopt)))
-		mux.Handle("POST /api/v1/broker/config/apply", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(bAPI.handleApply))))
+		mux.Handle("POST /api/v1/broker/config/apply", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(withLongResponse(http.HandlerFunc(bAPI.handleApply)))))
 		mux.Handle("GET /api/v1/broker/config/catalog", a.requireRole(auth.RoleAuditor, http.HandlerFunc(bAPI.handleCatalog)))
 		mux.Handle("GET /api/v1/broker/config/support-matrix", a.requireRole(auth.RoleAuditor, http.HandlerFunc(bAPI.handleSupportMatrix)))
 		mux.Handle("GET /api/v1/broker/settings", a.requireRole(auth.RoleAuditor, http.HandlerFunc(bAPI.handleGetSettings)))
@@ -525,7 +525,7 @@ func (a *App) Handler() http.Handler {
 		// root-configuration copies. Recovery and copies change what the
 		// broker serves, so they require admin and recent MFA.
 		mux.Handle("GET /api/v1/broker/config/revisions", a.requireRole(auth.RoleAuditor, http.HandlerFunc(a.handleBrokerConfigRevisions)))
-		mux.Handle("POST /api/v1/broker/config/revisions/{id}/recover", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(a.handleBrokerConfigRecover))))
+		mux.Handle("POST /api/v1/broker/config/revisions/{id}/recover", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(withLongResponse(http.HandlerFunc(a.handleBrokerConfigRecover)))))
 		mux.Handle("GET /api/v1/broker/config/copy", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(a.handleBrokerConfigExport))))
 		mux.Handle("POST /api/v1/broker/config/copy", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(a.handleBrokerConfigCopyImport))))
 	}
@@ -533,7 +533,7 @@ func (a *App) Handler() http.Handler {
 		brAPI := &bridgeAPI{svc: a.bridgeSvc}
 		mux.Handle("GET /api/v1/broker/bridges", a.requireRole(auth.RoleAuditor, http.HandlerFunc(brAPI.handleList)))
 		mux.Handle("POST /api/v1/broker/bridges/preview", a.requireRole(auth.RoleOperator, http.HandlerFunc(brAPI.handlePreview)))
-		mux.Handle("POST /api/v1/broker/bridges/apply", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(brAPI.handleApply))))
+		mux.Handle("POST /api/v1/broker/bridges/apply", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(withLongResponse(http.HandlerFunc(brAPI.handleApply)))))
 
 		// Issue #304: the plugin surface and the dynamic security
 		// surface. The plugin catalog is readable by an auditor, the
@@ -541,13 +541,13 @@ func (a *App) Handler() http.Handler {
 		plAPI := &pluginAPI{svc: a.pluginSvc}
 		mux.Handle("GET /api/v1/broker/plugins", a.requireRole(auth.RoleAuditor, http.HandlerFunc(plAPI.handleList)))
 		mux.Handle("POST /api/v1/broker/plugins/preview", a.requireRole(auth.RoleOperator, http.HandlerFunc(plAPI.handlePreview)))
-		mux.Handle("POST /api/v1/broker/plugins/apply", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(plAPI.handleApply))))
+		mux.Handle("POST /api/v1/broker/plugins/apply", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(withLongResponse(http.HandlerFunc(plAPI.handleApply)))))
 
 		dsAPI := &dynSecAPI{svc: a.dynsecSvc}
 		mux.Handle("GET /api/v1/broker/dynsec", a.requireRole(auth.RoleAuditor, http.HandlerFunc(dsAPI.handleGet)))
 		mux.Handle("POST /api/v1/broker/dynsec/preview", a.requireRole(auth.RoleOperator, http.HandlerFunc(dsAPI.handlePreview)))
-		mux.Handle("POST /api/v1/broker/dynsec/apply", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(dsAPI.handleApply))))
-		mux.Handle("POST /api/v1/broker/dynsec/adopt", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(http.HandlerFunc(dsAPI.handleAdopt))))
+		mux.Handle("POST /api/v1/broker/dynsec/apply", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(withLongResponse(http.HandlerFunc(dsAPI.handleApply)))))
+		mux.Handle("POST /api/v1/broker/dynsec/adopt", a.requireRole(auth.RoleAdmin, a.requireRecentMFA(withLongResponse(http.HandlerFunc(dsAPI.handleAdopt)))))
 	}
 	mux.Handle("GET /api/v1/settings", a.requireRole(auth.RoleAdmin, http.HandlerFunc(a.handleSettings)))
 	// Without this route the SPA fallback below answers an unknown API path
