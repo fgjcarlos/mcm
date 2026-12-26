@@ -666,6 +666,28 @@ describe('App', () => {
     expect(screen.getByText('20')).toBeInTheDocument()
   })
 
+  it('keeps the session and offers a retry when MCM does not answer on reload', async () => {
+    window.localStorage.setItem('mcm_admin_token', 'restarting-token')
+    let up = false
+    vi.stubGlobal('fetch', installFetchMock({
+      'GET /api/v1/auth/me': () =>
+        up
+          ? jsonResponse({ id: 8, username: 'operator', disabled: false, role: 'operator', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' })
+          : new Response('unavailable', { status: 503 }),
+      'GET /api/v1/status': () => new Response(null, { status: 503 }),
+    }))
+
+    const user = userEvent.setup()
+    render(<App />)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('MCM is not answering')
+    expect(window.localStorage.getItem('mcm_admin_token')).toBe('restarting-token')
+
+    up = true
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('Signed in')).toBeInTheDocument()
+  })
+
   it('restores an operator session and loads the MQTT users view', async () => {
     window.localStorage.setItem('mcm_admin_token', 'restored-token')
 

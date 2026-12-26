@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { authenticatedFetch } from '../api/client'
+import { authenticatedFetch, isUnauthorizedResponseError } from '../api/client'
 
 export type AdminUser = {
   id: number
@@ -18,15 +18,21 @@ export function useAuthSession() {
     typeof window !== 'undefined' ? window.localStorage.getItem(tokenStorageKey) : null,
   )
   const [currentUser, setCurrentUser] = useState<AdminUser | null>(null)
+  // The stored session could not be verified for a reason other than a 401
+  // (MCM restarting, a proxy error, no network): it may still be valid.
+  const [restoreFailed, setRestoreFailed] = useState(false)
+  const [restoreAttempt, setRestoreAttempt] = useState(0)
 
   const handleLogin = useCallback((newToken: string, user: AdminUser) => {
     window.localStorage.setItem(tokenStorageKey, newToken)
+    setRestoreFailed(false)
     setCurrentUser(user)
     setToken(newToken)
   }, [])
 
   const handleLogout = useCallback(() => {
     window.localStorage.removeItem(tokenStorageKey)
+    setRestoreFailed(false)
     setCurrentUser(null)
     setToken(null)
   }, [])
@@ -43,17 +49,24 @@ export function useAuthSession() {
         }
         const user = (await response.json()) as AdminUser
         if (!cancelled) {
+          setRestoreFailed(false)
           setCurrentUser(user)
         }
       })
-      .catch(() => {
-        if (!cancelled) handleLogout()
+      .catch((error: unknown) => {
+        // A 401 already logged out through onUnauthorized.
+        if (!cancelled && !isUnauthorizedResponseError(error)) setRestoreFailed(true)
       })
 
     return () => {
       cancelled = true
     }
-  }, [token, handleLogout])
+  }, [token, handleLogout, restoreAttempt])
+
+  const retryRestore = useCallback(() => {
+    setRestoreFailed(false)
+    setRestoreAttempt((attempt) => attempt + 1)
+  }, [])
 
   const refreshCurrentUser = useCallback(() => {
     if (!token) return
@@ -68,7 +81,7 @@ export function useAuthSession() {
         }
       })
       .catch(() => {
-        if (!cancelled) handleLogout()
+        // Keep the user already loaded; only a 401 ends the session.
       })
     return () => {
       cancelled = true
@@ -77,5 +90,5 @@ export function useAuthSession() {
 
   const isRestoring = token !== null && currentUser === null
 
-  return { token, currentUser, isRestoring, handleLogin, handleLogout, refreshCurrentUser }
+  return { token, currentUser, isRestoring, restoreFailed, retryRestore, handleLogin, handleLogout, refreshCurrentUser }
 }
