@@ -9,7 +9,7 @@ func TestTokenManagerVerifyAtUsesProvidedClock(t *testing.T) {
 	issuedAt := time.Date(2026, 5, 19, 12, 0, 0, 0, time.UTC)
 	manager := NewTokenManager("0123456789abcdef0123456789abcdef", time.Hour)
 
-	token, _, err := manager.Issue(42, "admin", RoleAdmin, issuedAt)
+	token, _, err := manager.Issue(42, "admin", RoleAdmin, 0, issuedAt)
 	if err != nil {
 		t.Fatalf("Issue returned error: %v", err)
 	}
@@ -30,7 +30,7 @@ func TestTokenManagerVerifyAtRejectsExpiredToken(t *testing.T) {
 	issuedAt := time.Date(2026, 5, 19, 12, 0, 0, 0, time.UTC)
 	manager := NewTokenManager("0123456789abcdef0123456789abcdef", time.Hour)
 
-	token, _, err := manager.Issue(42, "admin", RoleAdmin, issuedAt)
+	token, _, err := manager.Issue(42, "admin", RoleAdmin, 0, issuedAt)
 	if err != nil {
 		t.Fatalf("Issue returned error: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestIssueMFAChallenge(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			token, err := manager.IssueMFAChallenge(tt.userID, tt.username, tt.ttl, issuedAt)
+			token, err := manager.IssueMFAChallenge(tt.userID, tt.username, 0, tt.ttl, issuedAt)
 			if (err != nil) != tt.wantError {
 				t.Fatalf("IssueMFAChallenge error = %v, wantError %v", err, tt.wantError)
 			}
@@ -94,7 +94,7 @@ func TestVerifyMFAChallenge(t *testing.T) {
 	manager := NewTokenManager("0123456789abcdef0123456789abcdef", 10*time.Minute)
 
 	// Create a valid challenge
-	validToken, err := manager.IssueMFAChallenge(42, "alice", 10*time.Minute, issuedAt)
+	validToken, err := manager.IssueMFAChallenge(42, "alice", 0, 10*time.Minute, issuedAt)
 	if err != nil {
 		t.Fatalf("IssueMFAChallenge returned error: %v", err)
 	}
@@ -151,16 +151,16 @@ func TestVerifyMFAChallenge(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			userID, username, err := manager.VerifyMFAChallenge(tt.token, tt.now)
+			claims, err := manager.VerifyMFAChallenge(tt.token, tt.now)
 			if (err != nil) != tt.wantError {
 				t.Fatalf("VerifyMFAChallenge error = %v, wantError %v", err, tt.wantError)
 			}
 			if err == nil {
-				if userID != tt.wantID {
-					t.Errorf("userID = %d, want %d", userID, tt.wantID)
+				if claims.UserID != tt.wantID {
+					t.Errorf("userID = %d, want %d", claims.UserID, tt.wantID)
 				}
-				if username != tt.wantUser {
-					t.Errorf("username = %q, want %q", username, tt.wantUser)
+				if claims.Username != tt.wantUser {
+					t.Errorf("username = %q, want %q", claims.Username, tt.wantUser)
 				}
 			}
 		})
@@ -183,7 +183,7 @@ func TestTokenManagerVerify(t *testing.T) {
 		{
 			name: "valid token",
 			buildToken: func() string {
-				token, _, err := manager.Issue(99, "testuser", RoleOperator, now)
+				token, _, err := manager.Issue(99, "testuser", RoleOperator, 0, now)
 				if err != nil {
 					t.Fatalf("Issue returned error: %v", err)
 				}
@@ -238,7 +238,7 @@ func TestVerifyRejectsMFAChallengeToken(t *testing.T) {
 	manager := NewTokenManager("0123456789abcdef0123456789abcdef", time.Hour)
 
 	// Create a challenge token (which has purpose="mfa_challenge")
-	challengeToken, err := manager.IssueMFAChallenge(42, "alice", 5*time.Minute, issuedAt)
+	challengeToken, err := manager.IssueMFAChallenge(42, "alice", 0, 5*time.Minute, issuedAt)
 	if err != nil {
 		t.Fatalf("IssueMFAChallenge returned error: %v", err)
 	}

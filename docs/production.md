@@ -213,6 +213,11 @@ the instance reachable. Enter it once in the first-admin setup form, then
 Neither method writes an administrator password to the logs. `MCM_AUTH_TOKEN_TTL`
 sets the JWT lifetime, Go duration (default `24h`).
 
+A session ends earlier when its user logs out, gets a new password or is
+disabled. Changing your own password keeps the session you do it from. A password
+that a person chooses needs at least 8 characters and cannot be a common one or
+the username.
+
 Generate a strong JWT secret with:
 
 ```bash

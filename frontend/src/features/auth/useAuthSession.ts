@@ -37,6 +37,15 @@ export function useAuthSession() {
     setToken(null)
   }, [])
 
+  // The Logout button: also ends the session in MCM, so a copy of the token
+  // stops working. The browser forgets it even if MCM does not answer.
+  const signOut = useCallback(() => {
+    if (token) {
+      authenticatedFetch('/api/v1/auth/logout', { method: 'POST', token, onUnauthorized: () => {} }).catch(() => {})
+    }
+    handleLogout()
+  }, [token, handleLogout])
+
   useEffect(() => {
     if (!token) return
 
@@ -90,5 +99,5 @@ export function useAuthSession() {
 
   const isRestoring = token !== null && currentUser === null
 
-  return { token, currentUser, isRestoring, restoreFailed, retryRestore, handleLogin, handleLogout, refreshCurrentUser }
+  return { token, currentUser, isRestoring, restoreFailed, retryRestore, handleLogin, handleLogout, signOut, refreshCurrentUser }
 }

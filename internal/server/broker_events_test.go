@@ -90,7 +90,7 @@ func TestBrokerEventsWebSocketUpgradeWorksThroughWithRequestLogging(t *testing.T
 	// The WebSocket handler now revalidates the admin user before upgrade (issue #276),
 	// so seed one whose ID matches the JWT's user_id claim.
 	wsUser := seedAdminUser(t, store, "ws-test", "ws-test-password", false)
-	token, _, err := app.tokens.Issue(wsUser.ID, wsUser.Username, auth.RoleAdmin, app.now().UTC())
+	token, _, err := app.tokens.Issue(wsUser.ID, wsUser.Username, auth.RoleAdmin, 0, app.now().UTC())
 	if err != nil {
 		t.Fatalf("Issue token returned error: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestWithRequestLoggingRecordsStatus101AfterWebSocketUpgrade(t *testing.T) {
 	// The WebSocket handler revalidates the admin user before upgrade (issue #276),
 	// so seed one whose ID matches the JWT's user_id claim.
 	wsMetricUser := seedAdminUser(t, store, "ws-metric-test", "ws-metric-test-password", false)
-	token, _, err := app.tokens.Issue(wsMetricUser.ID, wsMetricUser.Username, auth.RoleAdmin, app.now().UTC())
+	token, _, err := app.tokens.Issue(wsMetricUser.ID, wsMetricUser.Username, auth.RoleAdmin, 0, app.now().UTC())
 	if err != nil {
 		t.Fatalf("Issue token returned error: %v", err)
 	}
@@ -870,7 +870,7 @@ func openAuthorizedTestWebSocket(t *testing.T, ctx context.Context, app *App, se
 		}
 	}
 
-	token, _, err := app.tokens.Issue(user.ID, user.Username, auth.RoleAdmin, app.now().UTC())
+	token, _, err := app.tokens.Issue(user.ID, user.Username, auth.RoleAdmin, 0, app.now().UTC())
 	if err != nil {
 		t.Fatalf("Issue token returned error: %v", err)
 	}
@@ -930,7 +930,7 @@ func TestBrokerEventsWebSocketRejectsDisabledUserOnUpgrade(t *testing.T) {
 
 	// Seed a disabled admin user and issue a valid JWT for it.
 	user := seedAdminUser(t, store, "ws-disabled", "ws-disabled-password", true)
-	token, _, err := app.tokens.Issue(user.ID, user.Username, auth.RoleAdmin, app.now().UTC())
+	token, _, err := app.tokens.Issue(user.ID, user.Username, auth.RoleAdmin, 0, app.now().UTC())
 	if err != nil {
 		t.Fatalf("Issue token returned error: %v", err)
 	}
@@ -1026,7 +1026,7 @@ func adminToken(t *testing.T, app *App, store *storage.Store) string {
 	t.Helper()
 	// Use a separate seeded admin to avoid self-revocation when the test user is the one being disabled.
 	admin := seedAdminUser(t, store, "ws-test-admin", "ws-test-admin-password", false)
-	tok, _, err := app.tokens.Issue(admin.ID, admin.Username, auth.RoleAdmin, app.now().UTC())
+	tok, _, err := app.tokens.Issue(admin.ID, admin.Username, auth.RoleAdmin, 0, app.now().UTC())
 	if err != nil {
 		t.Fatalf("Issue token returned error: %v", err)
 	}

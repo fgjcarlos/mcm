@@ -767,12 +767,26 @@ func (a *App) handleBrokerEvents(w http.ResponseWriter, r *http.Request) {
 	events, unsubscribe := a.brokerEvents.Subscribe(user.ID, claims.Role)
 	defer unsubscribe()
 
+	// A change between the check above and the subscription found no stream to
+	// close, so check again now that there is one.
+	if fresh, err := a.loadCurrentUser(r.Context(), claims); err != nil || auth.Role(fresh.Role) != claims.Role {
+		//nolint:errcheck
+		conn.Close(websocket.StatusPolicyViolation, "user revoked")
+		return
+	}
+	expired := time.NewTimer(claims.ExpiresAt.Sub(a.now()))
+	defer expired.Stop()
+
 	ctx := conn.CloseRead(r.Context())
 	for {
 		select {
 		case <-ctx.Done():
 			//nolint:errcheck // client-side close on shutdown; nothing useful to do with its error
 			conn.Close(websocket.StatusNormalClosure, "")
+			return
+		case <-expired.C:
+			//nolint:errcheck
+			conn.Close(websocket.StatusPolicyViolation, "session expired")
 			return
 		case event, ok := <-events:
 			if !ok {

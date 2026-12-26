@@ -318,6 +318,16 @@ func (a *App) loadCurrentUser(ctx context.Context, claims auth.UserClaims) (stor
 	if user.Disabled {
 		return storage.AdminUser{}, storage.ErrUserNotFound
 	}
+	if claims.SessionVersion != user.SessionVersion && (claims.SessionID == "" || claims.SessionID != user.KeptSession) {
+		return storage.AdminUser{}, storage.ErrUserNotFound
+	}
+	revoked, err := a.store.SessionRevoked(ctx, claims.SessionID)
+	if err != nil {
+		return storage.AdminUser{}, err
+	}
+	if revoked {
+		return storage.AdminUser{}, storage.ErrUserNotFound
+	}
 	return user, nil
 }
 
@@ -464,6 +474,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/setup", a.handleSetup)
 	mux.HandleFunc("POST /api/v1/auth/login", a.handleLogin)
 	mux.HandleFunc("POST /api/v1/auth/login/mfa", a.handleLoginMFA)
+	mux.Handle("POST /api/v1/auth/logout", a.requireAuth(http.HandlerFunc(a.handleLogout)))
 	mux.Handle("GET /api/v1/auth/me", a.requireAuth(http.HandlerFunc(a.handleCurrentUser)))
 	mux.Handle("POST /api/v1/auth/mfa/setup", a.requireAuth(http.HandlerFunc(a.handleMFASetup)))
 	mux.Handle("POST /api/v1/auth/mfa/step-up", a.requireAuth(http.HandlerFunc(a.handleMFAStepUp)))
@@ -738,7 +749,7 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if user.MFAEnabled {
 		// Password is correct but MFA is required; issue a short-lived challenge
 		// that the second-step endpoint exchanges for a real access token.
-		challenge, err := a.tokens.IssueMFAChallenge(user.ID, user.Username, mfaChallengeTTL, a.now().UTC())
+		challenge, err := a.tokens.IssueMFAChallenge(user.ID, user.Username, user.SessionVersion, mfaChallengeTTL, a.now().UTC())
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
 			return
@@ -759,7 +770,7 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
 		return
 	}
-	token, expiresAt, err := a.tokens.Issue(user.ID, user.Username, userRole, a.now().UTC())
+	token, expiresAt, err := a.tokens.Issue(user.ID, user.Username, userRole, user.SessionVersion, a.now().UTC())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
 		return
@@ -773,6 +784,23 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt: expiresAt,
 		User:      toAdminUserResponse(user),
 	})
+}
+
+// handleLogout ends the session of the request on the server: its token stops
+// working even if somebody kept a copy.
+func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
+	claims, _ := currentUserFromContext(r.Context())
+	if err := a.store.RevokeSession(r.Context(), claims.SessionID, claims.ExpiresAt, a.now().UTC()); err != nil {
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
+		return
+	}
+	// This closes every live view of the user. The ones of other sessions
+	// connect again by themselves.
+	if a.brokerEvents != nil {
+		a.brokerEvents.RevokeUser(claims.UserID)
+	}
+	a.recordAuditFromRequest(r, "auth.logout", "admin_user", strconv.FormatInt(claims.UserID, 10), "success", map[string]any{"username": claims.Username})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 const mfaChallengeTTL = 5 * time.Minute
@@ -799,16 +827,16 @@ func (a *App) handleLoginMFA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userID, username, err := a.tokens.VerifyMFAChallenge(challenge, a.now().UTC())
+	claimed, err := a.tokens.VerifyMFAChallenge(challenge, a.now().UTC())
 	if err != nil {
 		a.recordSecurityFailure(r, "admin_login_failed", "invalid_mfa_challenge", "")
 		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "invalid credentials"})
 		return
 	}
 
-	user, err := a.store.GetAdminUserByID(r.Context(), userID)
-	if errors.Is(err, storage.ErrUserNotFound) {
-		a.recordSecurityFailure(r, "admin_login_failed", "invalid_mfa_challenge", username)
+	user, err := a.store.GetAdminUserByID(r.Context(), claimed.UserID)
+	if errors.Is(err, storage.ErrUserNotFound) || (err == nil && user.SessionVersion != claimed.SessionVersion) {
+		a.recordSecurityFailure(r, "admin_login_failed", "invalid_mfa_challenge", claimed.Username)
 		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "invalid credentials"})
 		return
 	}
@@ -865,7 +893,7 @@ func (a *App) handleLoginMFA(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
 		return
 	}
-	token, expiresAt, err := a.tokens.Issue(user.ID, user.Username, userRole, a.now().UTC())
+	token, expiresAt, err := a.tokens.Issue(user.ID, user.Username, userRole, user.SessionVersion, a.now().UTC())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
 		return
@@ -1034,6 +1062,10 @@ func (a *App) handleCreateAdminUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Password = password
+	} else if err := validateAdminPassword(req.Username, req.Password); err != nil {
+		a.recordAuditFromRequest(r, "admin_user.create", "admin_user", "", "failure", map[string]any{"username": req.Username, "reason": "weak_password"})
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
+		return
 	}
 
 	passwordHash, err := auth.HashPassword(req.Password)
@@ -1097,14 +1129,36 @@ func (a *App) handleResetAdminUserPassword(w http.ResponseWriter, r *http.Reques
 		PasswordHash: &passwordHash,
 		Disabled:     current.Disabled,
 		Role:         current.Role,
+		KeepSession:  ownSession(r, id),
 	})
 	if err != nil {
 		a.recordAuditFromRequest(r, "admin_user.reset_password", "admin_user", resourceID, "failure", map[string]any{"username": current.Username, "reason": err.Error()})
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal server error"})
 		return
 	}
+	a.closeLiveViews(r, user, "password_changed")
 	a.recordAuditFromRequest(r, "admin_user.reset_password", "admin_user", resourceID, "success", map[string]any{"username": user.Username})
 	writeAdminUserPassword(w, http.StatusOK, user, password)
+}
+
+// ownSession returns the session of the request when it belongs to the user
+// being changed, so changing your own password does not sign you out.
+func ownSession(r *http.Request, userID int64) string {
+	if claims, ok := currentUserFromContext(r.Context()); ok && claims.UserID == userID {
+		return claims.SessionID
+	}
+	return ""
+}
+
+// closeLiveViews closes the event streams of a user whose access changed. A
+// session that is still valid connects again, with its current role.
+func (a *App) closeLiveViews(r *http.Request, user storage.AdminUser, reason string) {
+	if a.brokerEvents == nil {
+		return
+	}
+	if a.brokerEvents.RevokeUser(user.ID) > 0 {
+		a.recordSecurityChange(r, "admin_user.broker_revoked", reason, user.Username)
+	}
 }
 
 func writeAdminUserPassword(w http.ResponseWriter, status int, user storage.AdminUser, password string) {
@@ -1146,6 +1200,11 @@ func (a *App) handleUpdateAdminUser(w http.ResponseWriter, r *http.Request) {
 	var passwordHash *string
 	passwordChanged := req.Password != ""
 	if passwordChanged {
+		if err := validateAdminPassword(req.Username, req.Password); err != nil {
+			a.recordAuditFromRequest(r, "admin_user.update", "admin_user", strconv.FormatInt(id, 10), "failure", map[string]any{"username": req.Username, "reason": "weak_password"})
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
+			return
+		}
 		hashed, err := auth.HashPassword(req.Password)
 		if err != nil {
 			a.recordAuditFromRequest(r, "admin_user.update", "admin_user", strconv.FormatInt(id, 10), "failure", map[string]any{"username": req.Username, "reason": "password_hash_failed"})
@@ -1155,9 +1214,8 @@ func (a *App) handleUpdateAdminUser(w http.ResponseWriter, r *http.Request) {
 		passwordHash = &hashed
 	}
 
-	// Capture the pre-update Disabled flag so we can detect the false→true
-	// transition (only that case revokes broker subscriptions; the other
-	// transitions are handled by JWT lifetime / role gate).
+	// Capture the user before the update to see what changed: a disabled
+	// account, a new password and a new role close the live views.
 	previous, prevErr := a.store.GetAdminUserByID(r.Context(), id)
 	previousDisabled := prevErr == nil && previous.Disabled
 
@@ -1166,6 +1224,7 @@ func (a *App) handleUpdateAdminUser(w http.ResponseWriter, r *http.Request) {
 		PasswordHash: passwordHash,
 		Disabled:     req.Disabled,
 		Role:         strings.TrimSpace(req.Role),
+		KeepSession:  ownSession(r, id),
 	})
 	if errors.Is(err, storage.ErrUserNotFound) {
 		a.recordAuditFromRequest(r, "admin_user.update", "admin_user", strconv.FormatInt(id, 10), "failure", map[string]any{"reason": "admin user not found"})
@@ -1183,14 +1242,16 @@ func (a *App) handleUpdateAdminUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Revoke any open broker-event subscriptions if the user just got
-	// disabled. Password / role changes do not require revocation — the next
-	// JWT lifetime handles those. Audit the revoke so the operator can see
-	// which dashboards got dropped.
-	if !previousDisabled && user.Disabled && a.brokerEvents != nil {
-		if revoked := a.brokerEvents.RevokeUser(user.ID); revoked > 0 {
+	// Audit the revoke so the operator can see which dashboards got dropped.
+	switch {
+	case !previousDisabled && user.Disabled:
+		if a.brokerEvents != nil && a.brokerEvents.RevokeUser(user.ID) > 0 {
 			a.recordSecurityChange(r, "admin_user.disabled_broker_revoked", "user_disabled", user.Username)
 		}
+	case passwordChanged:
+		a.closeLiveViews(r, user, "password_changed")
+	case prevErr == nil && previous.Role != user.Role:
+		a.closeLiveViews(r, user, "role_changed")
 	}
 
 	a.recordAuditFromRequest(r, "admin_user.update", "admin_user", strconv.FormatInt(user.ID, 10), "success", map[string]any{"username": user.Username, "disabled": user.Disabled, "password_changed": passwordChanged})
