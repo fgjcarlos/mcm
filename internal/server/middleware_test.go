@@ -363,15 +363,15 @@ func TestWithLongResponseOutlivesTheServerTimeouts(t *testing.T) {
 	t.Parallel()
 	slow := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
-		time.Sleep(400 * time.Millisecond)
+		time.Sleep(1500 * time.Millisecond)
 		if err := r.Context().Err(); err != nil {
 			t.Errorf("request context ended: %v", err)
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "rolled_back"})
 	})
 	server := httptest.NewUnstartedServer(withRequestLogging(withLongResponse(slow), nil, nil, nil))
-	server.Config.ReadTimeout = 100 * time.Millisecond
-	server.Config.WriteTimeout = 100 * time.Millisecond
+	server.Config.ReadTimeout = time.Second
+	server.Config.WriteTimeout = time.Second
 	server.Start()
 	t.Cleanup(server.Close)
 

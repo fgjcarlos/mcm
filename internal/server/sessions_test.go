@@ -109,13 +109,19 @@ func TestAdminPasswordsFollowTheSetupRules(t *testing.T) {
 }
 
 // readUntilClosed drains the stream and returns the status it was closed with.
-func readUntilClosed(ctx context.Context, conn *websocket.Conn) websocket.StatusCode {
+func readUntilClosed(conn *websocket.Conn) websocket.StatusCode {
+	ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
+	defer cancel()
 	for {
 		if _, _, err := conn.Read(ctx); err != nil {
 			return websocket.CloseStatus(err)
 		}
 	}
 }
+
+// streamTestTimeout bounds each wait on its own. The logins between them take
+// seconds under the race detector and must not use it up.
+const streamTestTimeout = 30 * time.Second
 
 func TestEventStreamClosesWhenTheSessionEnds(t *testing.T) {
 	app, store := newTestApp(t)
@@ -125,11 +131,11 @@ func TestEventStreamClosesWhenTheSessionEnds(t *testing.T) {
 	seedAdminUserWithRole(t, store, "root", "secret", auth.RoleAdmin)
 	bob := seedAdminUserWithRole(t, store, "bob", "bob-password", auth.RoleOperator)
 	root := loginAs(t, app, "root", "secret")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 
 	open := func(token string) *websocket.Conn {
 		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), streamTestTimeout)
+		defer cancel()
 		conn, _, err := websocket.Dial(ctx, server.URL+"/api/v1/broker/events", &websocket.DialOptions{Subprotocols: []string{webSocketSubprotocol, webSocketBearerPrefix + token}})
 		if err != nil {
 			t.Fatalf("open the stream: %v", err)
@@ -142,7 +148,7 @@ func TestEventStreamClosesWhenTheSessionEnds(t *testing.T) {
 	}
 	wantClosed := func(name string, conn *websocket.Conn) {
 		t.Helper()
-		if got := readUntilClosed(ctx, conn); got != websocket.StatusPolicyViolation {
+		if got := readUntilClosed(conn); got != websocket.StatusPolicyViolation {
 			t.Errorf("%s: close status = %d, want %d", name, got, websocket.StatusPolicyViolation)
 		}
 	}
