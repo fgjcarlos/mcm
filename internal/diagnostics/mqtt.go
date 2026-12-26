@@ -547,10 +547,16 @@ func ConcreteDeniedTopic(filter string) (string, bool) {
 }
 
 // newPahoOptions builds a paho client options struct that targets the
-// given broker with the given credentials and optional TLS config.
+// given broker with the given credentials and optional TLS config. With TLS
+// there is one address only: Paho tries every address in order, so a tcp://
+// one would send the credentials in the clear.
 func newPahoOptions(broker, clientID, username, password string, tlsCfg *tls.Config, dialTimeout time.Duration) *mqtt.ClientOptions {
+	scheme := "tcp"
+	if tlsCfg != nil {
+		scheme = "ssl"
+	}
 	opts := mqtt.NewClientOptions().
-		AddBroker("tcp://" + broker).
+		AddBroker(scheme + "://" + broker).
 		SetClientID(clientID).
 		SetUsername(username).
 		SetPassword(password).
@@ -560,7 +566,7 @@ func newPahoOptions(broker, clientID, username, password string, tlsCfg *tls.Con
 		SetConnectRetry(false).
 		SetConnectRetryInterval(0)
 	if tlsCfg != nil {
-		opts = opts.AddBroker("ssl://" + broker).SetTLSConfig(tlsCfg)
+		opts = opts.SetTLSConfig(tlsCfg)
 	}
 	return opts
 }
