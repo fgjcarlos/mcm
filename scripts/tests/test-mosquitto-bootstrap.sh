@@ -159,16 +159,18 @@ rmdir "$CONFIG_DIR/mosquitto.conf"
 pass 'config path that is not a regular file is reported and preserved'
 
 # The log file MCM reads must not grow without limit. The fake broker appends
-# like Mosquitto does, with the file open all the time.
+# like Mosquitto does, with the file open all the time. It stops right after the
+# file is emptied, so its last line never meets the next check.
 cat > "$TMP_DIR/bin/writing-broker" <<'SH'
 #!/bin/sh
 exec >> "$FIXTURE_LOG"
 i=0
-while [ "$i" -lt 40 ]; do
+while [ "$i" -lt 40 ] && ! grep -q "MCM emptied this file" "$FIXTURE_LOG"; do
     echo "1700000000: line $i of a broker that logs without end"
     i=$((i + 1))
     sleep 0.1
 done
+echo "1700000000: last line"
 SH
 chmod +x "$TMP_DIR/bin/writing-broker"
 run_writing_broker() {
@@ -179,10 +181,10 @@ run_writing_broker() {
 }
 run_writing_broker 500 || fail 'bootstrap failed with a log limit'
 grep -Eq '^[0-9]+: MCM emptied this file at [0-9]+ bytes' <<<"$(head -n 1 "$LOG_DIR/mosquitto.log")" || fail 'the log file was not emptied at its limit'
-grep -Fq 'line 39 ' "$LOG_DIR/mosquitto.log" || fail 'the broker stopped logging after the file was emptied'
+grep -Fq 'last line' "$LOG_DIR/mosquitto.log" || fail 'the broker stopped logging after the file was emptied'
 grep -Fq 'line 0 ' "$LOG_DIR/mosquitto.log" && fail 'the emptied log file kept its old lines'
 run_writing_broker 0 || fail 'bootstrap failed with the log limit off'
-[[ "$(wc -l < "$LOG_DIR/mosquitto.log")" == 40 ]] || fail 'a limit of 0 did not leave the log file alone'
+[[ "$(wc -l < "$LOG_DIR/mosquitto.log")" == 41 ]] || fail 'a limit of 0 did not leave the log file alone'
 if run_writing_broker 10m 2>"$TMP_DIR/limit.out"; then fail 'bootstrap accepted a limit that is not a number'; fi
 grep -Fq 'MCM_BROKER_LOG_MAX_BYTES' "$TMP_DIR/limit.out" || fail 'bootstrap did not name the invalid limit'
 pass 'the broker log file is emptied at its limit and the broker keeps logging'
