@@ -76,7 +76,7 @@ func (a *App) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "passwords do not match"})
 		return
 	}
-	if err := validateSetupPassword(username, req.Password); err != nil {
+	if err := validateAdminPassword(username, req.Password); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
 		return
 	}
@@ -95,7 +95,7 @@ func (a *App) handleSetup(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		token, expiresAt, err := a.tokens.Issue(user.ID, user.Username, role, now)
+		token, expiresAt, err := a.tokens.Issue(user.ID, user.Username, role, user.SessionVersion, now)
 		if err != nil {
 			return err
 		}
@@ -114,7 +114,8 @@ func (a *App) handleSetup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, session)
 }
 
-func validateSetupPassword(username, password string) error {
+// validateAdminPassword checks a password a person chose for a panel account.
+func validateAdminPassword(username, password string) error {
 	trimmed := strings.TrimSpace(password)
 	if len(trimmed) < 8 {
 		return errors.New("password must be at least 8 characters")

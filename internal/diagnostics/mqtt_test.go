@@ -2,6 +2,7 @@ package diagnostics
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -422,5 +423,53 @@ func TestVerifyActiveSaysWhyWhenTheBrokerDoesNotAnswer(t *testing.T) {
 	}
 	if strings.Contains(result.Message, "<nil>") || !strings.Contains(result.Message, "no answer from the broker within 300ms") {
 		t.Errorf("Message does not say why: %s", result.Message)
+	}
+}
+
+// With TLS on, the credentials must never leave over a plain connection, even
+// when the TLS one fails.
+func TestVerifyActiveNeverSendsPlaintextWhenTLSIsOn(t *testing.T) {
+	t.Parallel()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	first := make(chan byte, 16)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			buffer := make([]byte, 1)
+			if _, err := io.ReadFull(conn, buffer); err == nil {
+				first <- buffer[0]
+			}
+			_ = conn.Close()
+		}
+	}()
+	host, port := splitHostPort(t, listener.Addr().String())
+
+	result := VerifyActive(context.Background(), VerifyActiveOptions{
+		Config:           cfgWithCreds(host, port, "", ""),
+		TLS:              &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12},
+		Username:         "alice",
+		Password:         "test-pass-alice",
+		AllowedTopic:     "sensors/temperature",
+		DialTimeout:      time.Second,
+		RoundTripTimeout: time.Second,
+		SubTimeout:       time.Second,
+	})
+	if result.OK {
+		t.Fatal("VerifyActive OK=true against a listener that closes every connection")
+	}
+	if len(first) == 0 {
+		t.Fatal("the probe did not connect")
+	}
+	for len(first) > 0 {
+		if got := <-first; got != 0x16 { // a TLS handshake record
+			t.Errorf("a connection started with 0x%02x, not with a TLS handshake", got)
+		}
 	}
 }

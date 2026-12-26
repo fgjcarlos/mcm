@@ -64,8 +64,7 @@ func hasInlineCredentials(parsed *conf.File) bool {
 		if item.Kind != conf.ItemDirective {
 			continue
 		}
-		key := item.Key
-		if (strings.Contains(key, "password") && key != "password_file") || strings.Contains(key, "secret") || strings.Contains(key, "token") || key == "bridge_psk" {
+		if conf.IsSecretDirective(item.Key) {
 			return true
 		}
 	}

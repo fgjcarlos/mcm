@@ -416,3 +416,40 @@ func newTestStore(t *testing.T) *Store {
 	}
 	return store
 }
+
+// Two requests that each remove one of the last two admins must not both win.
+func TestConcurrentChangesKeepAnActiveAdmin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for round := range 20 {
+		store, err := Open(filepath.Join(t.TempDir(), "mcm.db"))
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		var ids []int64
+		for _, name := range []string{"ana", "leo"} {
+			user, err := store.CreateAdminUser(ctx, CreateAdminUserParams{Username: name, PasswordHash: "hash"})
+			if err != nil {
+				t.Fatalf("CreateAdminUser: %v", err)
+			}
+			ids = append(ids, user.ID)
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Go(func() { <-start; _ = store.DeleteAdminUser(ctx, ids[0]) })
+		wg.Go(func() {
+			<-start
+			_, _ = store.UpdateAdminUser(ctx, ids[1], UpdateAdminUserParams{Username: "leo", Role: "viewer"})
+		})
+		close(start)
+		wg.Wait()
+		active, err := store.CountActiveAdminUsers(ctx)
+		if err != nil {
+			t.Fatalf("CountActiveAdminUsers: %v", err)
+		}
+		_ = store.Close()
+		if active != 1 {
+			t.Fatalf("round %d: %d active admins, want 1", round, active)
+		}
+	}
+}

@@ -43,6 +43,26 @@ func isMaxBytesError(err error) bool {
 	return errors.As(err, &mbe)
 }
 
+// longResponseTimeout covers an apply whose broker does not answer: a reload
+// or restart command that times out, the restored files and a second command.
+const longResponseTimeout = 5 * time.Minute
+
+// withLongResponse replaces the timeouts of the server for a request that
+// waits for the broker. With the general ones the client got a closed
+// connection instead of the result of a slow apply.
+func withLongResponse(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deadline := time.Now().Add(longResponseTimeout)
+		control := http.NewResponseController(w)
+		// A writer without deadlines (a test recorder) has nothing to extend.
+		// The read deadline counts too: when it passes, the server cancels
+		// the context of the request.
+		_ = control.SetReadDeadline(deadline)
+		_ = control.SetWriteDeadline(deadline)
+		next.ServeHTTP(w, r)
+	})
+}
+
 type requestContextKey string
 
 const (

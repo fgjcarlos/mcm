@@ -102,7 +102,7 @@ CI runs the same script in the *Configuration journey in a real browser* job, an
 
 - The displayed root body/hash describe disk state, not an independently observed runtime configuration.
 - The loaded directive catalog is a validation aid, not proof of the broker's detected version or complete Mosquitto syntax validation. An unobserved broker version is explicitly shown as unknown.
-- Known inline password/secret/token directives are rejected rather than exposing their values in the editor or diffs; archived bodies containing them are withheld. Externalize inline credentials before graphical import. Configuration copies still require sensitive handling.
+- Known inline password/secret/token directives are rejected rather than exposing their values in the editor or diffs; archived bodies containing them are withheld. Externalize inline credentials before graphical import. The settings, bridge and plugin forms do work with such a file: their previews show `********` and the apply keeps the real value. Configuration copies still require sensitive handling.
 - Unknown syntax is preserved; catalog warnings and unsupported activation capabilities must remain visible. Review unknown directives carefully.
 - Includes remain separate; the root file is never rewritten with their bodies appended. Included `.conf` files are hashed again before apply; escaping symlinks are rejected.
 - A restart-required change is refused unless the configured adapter actually supports restart; `force` cannot turn SIGHUP into restart.

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/rand"
 	"fmt"
 	"time"
 
@@ -12,6 +13,12 @@ type UserClaims struct {
 	UserID   int64  `json:"user_id"`
 	Username string `json:"username"`
 	Role     Role   `json:"role"`
+	// SessionID names the session of the token. It is a digest: it can be
+	// stored without storing the token.
+	SessionID string `json:"-"`
+	// SessionVersion is the version of the user when the token was issued.
+	SessionVersion int64     `json:"-"`
+	ExpiresAt      time.Time `json:"-"`
 }
 
 // TokenManager issues and verifies JWTs.
@@ -28,15 +35,19 @@ func NewTokenManager(secret string, ttl time.Duration) *TokenManager {
 	}
 }
 
-// Issue creates a signed JWT for the user.
-func (m *TokenManager) Issue(userID int64, username string, role Role, now time.Time) (string, time.Time, error) {
+// Issue creates a signed JWT for the user. sessionVersion is the current one of
+// the user: raising it ends the tokens issued before.
+func (m *TokenManager) Issue(userID int64, username string, role Role, sessionVersion int64, now time.Time) (string, time.Time, error) {
 	expiresAt := now.Add(m.ttl)
 	claims := jwt.MapClaims{
 		"sub":      fmt.Sprintf("%d", userID),
 		"username": username,
 		"role":     string(role),
-		"iat":      now.Unix(),
-		"exp":      expiresAt.Unix(),
+		"ver":      sessionVersion,
+		// Two sessions opened in the same second must be different tokens.
+		"jti": rand.Text(),
+		"iat": now.Unix(),
+		"exp": expiresAt.Unix(),
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -51,12 +62,13 @@ func (m *TokenManager) Issue(userID int64, username string, role Role, now time.
 // IssueMFAChallenge signs a short-lived JWT identifying the user for the second
 // login step. The "purpose" claim is mandatory so a challenge token can never be
 // presented as a regular access token via Verify.
-func (m *TokenManager) IssueMFAChallenge(userID int64, username string, ttl time.Duration, now time.Time) (string, error) {
+func (m *TokenManager) IssueMFAChallenge(userID int64, username string, sessionVersion int64, ttl time.Duration, now time.Time) (string, error) {
 	expiresAt := now.Add(ttl)
 	claims := jwt.MapClaims{
 		"sub":      fmt.Sprintf("%d", userID),
 		"username": username,
 		"purpose":  "mfa_challenge",
+		"ver":      sessionVersion,
 		"iat":      now.Unix(),
 		"exp":      expiresAt.Unix(),
 	}
@@ -70,7 +82,7 @@ func (m *TokenManager) IssueMFAChallenge(userID int64, username string, ttl time
 
 // VerifyMFAChallenge validates a challenge token and returns the user identity.
 // Regular access tokens (which carry no purpose) are rejected.
-func (m *TokenManager) VerifyMFAChallenge(tokenString string, now time.Time) (int64, string, error) {
+func (m *TokenManager) VerifyMFAChallenge(tokenString string, now time.Time) (UserClaims, error) {
 	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (any, error) {
 		if token.Method != jwt.SigningMethodHS256 {
 			return nil, fmt.Errorf("unexpected signing method %q", token.Method.Alg())
@@ -78,32 +90,32 @@ func (m *TokenManager) VerifyMFAChallenge(tokenString string, now time.Time) (in
 		return m.secret, nil
 	}, jwt.WithTimeFunc(func() time.Time { return now }))
 	if err != nil {
-		return 0, "", fmt.Errorf("parse mfa challenge: %w", err)
+		return UserClaims{}, fmt.Errorf("parse mfa challenge: %w", err)
 	}
 	if !token.Valid {
-		return 0, "", fmt.Errorf("invalid mfa challenge")
+		return UserClaims{}, fmt.Errorf("invalid mfa challenge")
 	}
 	mapClaims, ok := token.Claims.(jwt.MapClaims)
 	if !ok {
-		return 0, "", fmt.Errorf("invalid mfa challenge claims")
+		return UserClaims{}, fmt.Errorf("invalid mfa challenge claims")
 	}
 	purpose, _ := mapClaims["purpose"].(string)
 	if purpose != "mfa_challenge" {
-		return 0, "", fmt.Errorf("token is not an mfa challenge")
+		return UserClaims{}, fmt.Errorf("token is not an mfa challenge")
 	}
 	sub, err := mapClaims.GetSubject()
 	if err != nil {
-		return 0, "", fmt.Errorf("read mfa challenge subject: %w", err)
+		return UserClaims{}, fmt.Errorf("read mfa challenge subject: %w", err)
 	}
 	var userID int64
 	if _, err := fmt.Sscanf(sub, "%d", &userID); err != nil {
-		return 0, "", fmt.Errorf("parse mfa challenge subject: %w", err)
+		return UserClaims{}, fmt.Errorf("parse mfa challenge subject: %w", err)
 	}
 	username, _ := mapClaims["username"].(string)
 	if username == "" {
-		return 0, "", fmt.Errorf("mfa challenge username claim is required")
+		return UserClaims{}, fmt.Errorf("mfa challenge username claim is required")
 	}
-	return userID, username, nil
+	return UserClaims{UserID: userID, Username: username, SessionVersion: sessionVersion(mapClaims)}, nil
 }
 
 // Verify validates a signed JWT and returns the user identity claims.
@@ -156,9 +168,25 @@ func (m *TokenManager) VerifyAt(tokenString string, now time.Time) (UserClaims, 
 		return UserClaims{}, fmt.Errorf("parse token role claim: %w", err)
 	}
 
+	expiresAt, err := mapClaims.GetExpirationTime()
+	if err != nil || expiresAt == nil {
+		return UserClaims{}, fmt.Errorf("token expiry claim is required")
+	}
+
 	return UserClaims{
 		UserID:   userID,
 		Username: username,
 		Role:     role,
+
+		SessionID:      factorBinding(tokenString),
+		SessionVersion: sessionVersion(mapClaims),
+		ExpiresAt:      expiresAt.Time,
 	}, nil
+}
+
+// sessionVersion reads the version of a token. One issued before the claim
+// existed has version 0, the one every user starts with.
+func sessionVersion(claims jwt.MapClaims) int64 {
+	version, _ := claims["ver"].(float64)
+	return int64(version)
 }

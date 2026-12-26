@@ -2553,7 +2553,10 @@ func (s *Service) applyBrokerConfigRevision(ctx context.Context, actor, revision
 		validationFile = resolved
 	}
 	if kind == "broker_config" {
-		if hasInlineCredentials(parsed) {
+		// A revision with a change set comes from a form (the settings, for
+		// example), not from the text editor: it only carries over the
+		// credentials already in the file, and its preview hides them.
+		if rev.ChangedDirectives == nil && hasInlineCredentials(parsed) {
 			return storage.Deployment{}, ErrSensitiveBrokerConfig
 		}
 		if cat, ok := s.confCatalog.(*catalog.Catalog); ok {

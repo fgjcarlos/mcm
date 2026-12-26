@@ -360,7 +360,7 @@ function navIdFromPath(pathname: string) {
 }
 
 function App() {
-  const { token, currentUser, restoreFailed, retryRestore, handleLogin, handleLogout, refreshCurrentUser } = useAuthSession()
+  const { token, currentUser, restoreFailed, retryRestore, handleLogin, handleLogout, signOut, refreshCurrentUser } = useAuthSession()
 
   if (!token) {
     return <LoginScreen onLogin={handleLogin} />
@@ -376,7 +376,7 @@ function App() {
           </div>
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <button type="button" className={leverPrimary} onClick={retryRestore}>Try again</button>
-            <button type="button" className={leverSecondary} onClick={handleLogout}>Sign out</button>
+            <button type="button" className={leverSecondary} onClick={signOut}>Sign out</button>
           </div>
         </div>
       </div>
@@ -391,10 +391,10 @@ function App() {
     )
   }
 
-  return <RecentMFAProvider mfaEnabled={currentUser.mfa_enabled}><Dashboard token={token} currentUser={currentUser} onLogout={handleLogout} onRefreshUser={refreshCurrentUser} /></RecentMFAProvider>
+  return <RecentMFAProvider mfaEnabled={currentUser.mfa_enabled}><Dashboard token={token} currentUser={currentUser} onLogout={handleLogout} onSignOut={signOut} onRefreshUser={refreshCurrentUser} /></RecentMFAProvider>
 }
 
-function Dashboard({ token, currentUser, onLogout, onRefreshUser }: { token: string; currentUser: AdminUser; onLogout: () => void; onRefreshUser: () => void }) {
+function Dashboard({ token, currentUser, onLogout, onSignOut, onRefreshUser }: { token: string; currentUser: AdminUser; onLogout: () => void; onSignOut: () => void; onRefreshUser: () => void }) {
   const [activeId, setActiveId] = useState<string>(() => navIdFromPath(window.location.pathname))
   const [visitedBroker, setVisitedBroker] = useState(() => ['broker-config', 'changes'].includes(navIdFromPath(window.location.pathname)))
   const [securityEvents, setSecurityEvents] = useState<SecurityEvent[]>([])
@@ -552,7 +552,7 @@ function Dashboard({ token, currentUser, onLogout, onRefreshUser }: { token: str
       advanced={advanced}
       onToggleAdvanced={toggleAdvanced}
       onSelectNav={handleSelectNav}
-      onLogout={onLogout}
+      onLogout={onSignOut}
     >
       {/* The dashboard home shows the pending state in its own card (#359): one caution, not two. */}
       {deployPending && activeId !== 'dashboard' ? (

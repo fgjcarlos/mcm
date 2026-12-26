@@ -467,20 +467,37 @@ CREATE INDEX IF NOT EXISTS idx_dynsec_plans_created ON dynsec_plans(created_at);
 ALTER TABLE deployments ADD COLUMN revision_id TEXT NOT NULL DEFAULT '';
 `,
 	},
+	{
+		version: 29,
+		name:    "end_admin_sessions",
+		sql: `
+ALTER TABLE admin_users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE admin_users ADD COLUMN kept_session TEXT NOT NULL DEFAULT '';
+CREATE TABLE revoked_sessions (
+	id TEXT PRIMARY KEY,
+	expires_at INTEGER NOT NULL
+);
+`,
+	},
 }
 
 // AdminUser is the stored administrative user model.
 type AdminUser struct {
-	ID              int64     `json:"id"`
-	Username        string    `json:"username"`
-	PasswordHash    string    `json:"-"`
-	Disabled        bool      `json:"disabled"`
-	Role            string    `json:"role"`
-	MFAEnabled      bool      `json:"mfa_enabled"`
-	MFASecret       string    `json:"-"`
-	MFALastTOTPStep int64     `json:"-"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID              int64  `json:"id"`
+	Username        string `json:"username"`
+	PasswordHash    string `json:"-"`
+	Disabled        bool   `json:"disabled"`
+	Role            string `json:"role"`
+	MFAEnabled      bool   `json:"mfa_enabled"`
+	MFASecret       string `json:"-"`
+	MFALastTOTPStep int64  `json:"-"`
+	// SessionVersion ends the sessions of the user: a token carries the
+	// version it was issued with. KeptSession is the one session that stays
+	// open, the one that made the change.
+	SessionVersion int64     `json:"-"`
+	KeptSession    string    `json:"-"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // CreateAdminUserParams holds fields for user creation.
@@ -497,6 +514,8 @@ type UpdateAdminUserParams struct {
 	PasswordHash *string
 	Disabled     bool
 	Role         string
+	// KeepSession is the session to keep when the update ends the others.
+	KeepSession string
 }
 
 // MQTTUser is a stored MQTT broker credential.
@@ -874,7 +893,7 @@ WHERE NOT EXISTS (SELECT 1 FROM admin_users)`,
 	if err != nil {
 		return AdminUser{}, fmt.Errorf("get first admin user id: %w", err)
 	}
-	user, err := scanAdminUser(tx.QueryRowContext(ctx, `SELECT id, username, password_hash, disabled, role, mfa_enabled, mfa_secret, mfa_last_totp_step, created_at, updated_at FROM admin_users WHERE id = ?`, id))
+	user, err := scanAdminUser(tx.QueryRowContext(ctx, `SELECT `+adminUserColumns+` FROM admin_users WHERE id = ?`, id))
 	if err != nil {
 		return AdminUser{}, err
 	}
@@ -920,13 +939,15 @@ func (s *Store) CreateAdminUser(ctx context.Context, params CreateAdminUserParam
 
 // GetAdminUserByID returns an admin user by ID.
 func (s *Store) GetAdminUserByID(ctx context.Context, id int64) (AdminUser, error) {
-	return s.getAdminUser(ctx, `SELECT id, username, password_hash, disabled, role, mfa_enabled, mfa_secret, mfa_last_totp_step, created_at, updated_at FROM admin_users WHERE id = ?`, id)
+	return s.getAdminUser(ctx, `SELECT `+adminUserColumns+` FROM admin_users WHERE id = ?`, id)
 }
 
 // GetAdminUserByUsername returns an admin user by username.
 func (s *Store) GetAdminUserByUsername(ctx context.Context, username string) (AdminUser, error) {
-	return s.getAdminUser(ctx, `SELECT id, username, password_hash, disabled, role, mfa_enabled, mfa_secret, mfa_last_totp_step, created_at, updated_at FROM admin_users WHERE username = ?`, strings.TrimSpace(username))
+	return s.getAdminUser(ctx, `SELECT `+adminUserColumns+` FROM admin_users WHERE username = ?`, strings.TrimSpace(username))
 }
+
+const adminUserColumns = `id, username, password_hash, disabled, role, mfa_enabled, mfa_secret, mfa_last_totp_step, session_version, kept_session, created_at, updated_at`
 
 func (s *Store) getAdminUser(ctx context.Context, query string, arg any) (AdminUser, error) {
 	return scanAdminUser(s.db.QueryRowContext(ctx, query, arg))
@@ -948,6 +969,8 @@ func scanAdminUser(row interface{ Scan(dest ...any) error }) (AdminUser, error) 
 		&mfaEnabled,
 		&user.MFASecret,
 		&user.MFALastTOTPStep,
+		&user.SessionVersion,
+		&user.KeptSession,
 		&createdAt,
 		&updatedAt,
 	)
@@ -974,7 +997,7 @@ func scanAdminUser(row interface{ Scan(dest ...any) error }) (AdminUser, error) 
 
 // ListAdminUsers returns all admin users ordered by username.
 func (s *Store) ListAdminUsers(ctx context.Context) ([]AdminUser, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, username, password_hash, disabled, role, mfa_enabled, mfa_secret, mfa_last_totp_step, created_at, updated_at FROM admin_users ORDER BY username ASC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+adminUserColumns+` FROM admin_users ORDER BY username ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("list admin users: %w", err)
 	}
@@ -982,23 +1005,9 @@ func (s *Store) ListAdminUsers(ctx context.Context) ([]AdminUser, error) {
 
 	var users []AdminUser
 	for rows.Next() {
-		var user AdminUser
-		var disabled int
-		var mfaEnabled int
-		var createdAt string
-		var updatedAt string
-		if err := rows.Scan(&user.ID, &user.Username, &user.PasswordHash, &disabled, &user.Role, &mfaEnabled, &user.MFASecret, &user.MFALastTOTPStep, &createdAt, &updatedAt); err != nil {
-			return nil, fmt.Errorf("scan admin user: %w", err)
-		}
-		user.Disabled = disabled == 1
-		user.MFAEnabled = mfaEnabled == 1
-		user.CreatedAt, err = time.Parse(time.RFC3339Nano, createdAt)
+		user, err := scanAdminUser(rows)
 		if err != nil {
-			return nil, fmt.Errorf("parse admin user created_at: %w", err)
-		}
-		user.UpdatedAt, err = time.Parse(time.RFC3339Nano, updatedAt)
-		if err != nil {
-			return nil, fmt.Errorf("parse admin user updated_at: %w", err)
+			return nil, err
 		}
 		users = append(users, user)
 	}
@@ -1009,9 +1018,18 @@ func (s *Store) ListAdminUsers(ctx context.Context) ([]AdminUser, error) {
 	return users, nil
 }
 
-// UpdateAdminUser updates a stored admin user.
+// UpdateAdminUser updates a stored admin user. A new password or a disabled
+// account ends the sessions of the user, except params.KeepSession.
 func (s *Store) UpdateAdminUser(ctx context.Context, id int64, params UpdateAdminUserParams) (AdminUser, error) {
-	current, err := s.GetAdminUserByID(ctx, id)
+	// One transaction: another request must not remove the other admin between
+	// the check and the change.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return AdminUser{}, fmt.Errorf("begin admin user update: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	current, err := adminUserInTx(ctx, tx, id)
 	if err != nil {
 		return AdminUser{}, err
 	}
@@ -1024,60 +1042,107 @@ func (s *Store) UpdateAdminUser(ctx context.Context, id int64, params UpdateAdmi
 	if role == "" {
 		role = current.Role
 	}
-	if current.Role == "admin" && !current.Disabled && (params.Disabled || role != current.Role) {
-		activeAdmins, err := s.CountActiveAdminUsers(ctx)
-		if err != nil {
+	if params.Disabled || role != "admin" {
+		if err := requireAnotherActiveAdmin(ctx, tx, current); err != nil {
 			return AdminUser{}, err
 		}
-		if activeAdmins <= 1 {
-			return AdminUser{}, ErrLastActiveAdmin
+	}
+	sessionVersion, keptSession := current.SessionVersion, current.KeptSession
+	if params.PasswordHash != nil || (params.Disabled && !current.Disabled) {
+		sessionVersion++
+		keptSession = params.KeepSession
+		if params.Disabled {
+			keptSession = ""
 		}
 	}
 
-	if _, err := s.db.ExecContext(
+	if _, err := tx.ExecContext(
 		ctx,
-		`UPDATE admin_users SET username = ?, password_hash = ?, disabled = ?, role = ?, updated_at = ? WHERE id = ?`,
+		`UPDATE admin_users SET username = ?, password_hash = ?, disabled = ?, role = ?, session_version = ?, kept_session = ?, updated_at = ? WHERE id = ?`,
 		strings.TrimSpace(params.Username),
 		passwordHash,
 		boolToInt(params.Disabled),
 		role,
+		sessionVersion,
+		keptSession,
 		time.Now().UTC().Format(time.RFC3339Nano),
 		id,
 	); err != nil {
 		return AdminUser{}, fmt.Errorf("update admin user: %w", err)
 	}
-
-	return s.GetAdminUserByID(ctx, id)
+	updated, err := adminUserInTx(ctx, tx, id)
+	if err != nil {
+		return AdminUser{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return AdminUser{}, fmt.Errorf("commit admin user update: %w", err)
+	}
+	return updated, nil
 }
 
 // DeleteAdminUser removes an admin user.
 func (s *Store) DeleteAdminUser(ctx context.Context, id int64) error {
-	current, err := s.GetAdminUserByID(ctx, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin admin user delete: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	current, err := adminUserInTx(ctx, tx, id)
 	if err != nil {
 		return err
 	}
-	if current.Role == "admin" && !current.Disabled {
-		activeAdmins, err := s.CountActiveAdminUsers(ctx)
-		if err != nil {
-			return err
-		}
-		if activeAdmins <= 1 {
-			return ErrLastActiveAdmin
-		}
+	if err := requireAnotherActiveAdmin(ctx, tx, current); err != nil {
+		return err
 	}
-
-	result, err := s.db.ExecContext(ctx, `DELETE FROM admin_users WHERE id = ?`, id)
-	if err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM admin_users WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("delete admin user: %w", err)
 	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("get deleted row count: %w", err)
-	}
-	if affected == 0 {
-		return ErrUserNotFound
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit admin user delete: %w", err)
 	}
 	return nil
+}
+
+func adminUserInTx(ctx context.Context, tx *sql.Tx, id int64) (AdminUser, error) {
+	return scanAdminUser(tx.QueryRowContext(ctx, `SELECT `+adminUserColumns+` FROM admin_users WHERE id = ?`, id))
+}
+
+// requireAnotherActiveAdmin refuses a change that takes user out of the active
+// admins when there is no other one.
+func requireAnotherActiveAdmin(ctx context.Context, tx *sql.Tx, user AdminUser) error {
+	if user.Role != "admin" || user.Disabled {
+		return nil
+	}
+	var others int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM admin_users WHERE disabled = 0 AND role = 'admin' AND id <> ?`, user.ID).Scan(&others); err != nil {
+		return fmt.Errorf("count active admin users: %w", err)
+	}
+	if others == 0 {
+		return ErrLastActiveAdmin
+	}
+	return nil
+}
+
+// RevokeSession ends one session before it expires. It also forgets the
+// revoked sessions that have expired by now.
+func (s *Store) RevokeSession(ctx context.Context, id string, expiresAt, now time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM revoked_sessions WHERE expires_at <= ?`, now.Unix()); err != nil {
+		return fmt.Errorf("prune revoked sessions: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO revoked_sessions(id, expires_at) VALUES(?, ?)`, id, expiresAt.Unix()); err != nil {
+		return fmt.Errorf("revoke session: %w", err)
+	}
+	return nil
+}
+
+// SessionRevoked reports whether RevokeSession ended the session.
+func (s *Store) SessionRevoked(ctx context.Context, id string) (bool, error) {
+	var revoked bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM revoked_sessions WHERE id = ?)`, id).Scan(&revoked); err != nil {
+		return false, fmt.Errorf("query revoked session: %w", err)
+	}
+	return revoked, nil
 }
 
 // CreateJSONSchema creates a JSON schema definition.

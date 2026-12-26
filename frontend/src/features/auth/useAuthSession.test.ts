@@ -118,6 +118,28 @@ describe('useAuthSession', () => {
     expect(result.current.isRestoring).toBe(false)
   })
 
+  it('signing out ends the session in MCM and in the browser, even if MCM does not answer', async () => {
+    localStorageMock.setItem('mcm_admin_token', 'active-token')
+    const logout = vi.fn((init?: RequestInit) => {
+      expect(init?.headers).toMatchObject({ Authorization: 'Bearer active-token' })
+      return Promise.reject(new TypeError('Failed to fetch'))
+    })
+    vi.stubGlobal('fetch', installFetchMock({
+      'GET /api/v1/auth/me': () => jsonResponse(sampleUser),
+      'POST /api/v1/auth/logout': logout,
+    }))
+
+    const { result } = renderHook(() => useAuthSession())
+    await waitFor(() => expect(result.current.currentUser).not.toBeNull())
+    await act(async () => {
+      result.current.signOut()
+    })
+
+    expect(logout).toHaveBeenCalledOnce()
+    expect(window.localStorage.getItem('mcm_admin_token')).toBeNull()
+    expect(result.current.token).toBeNull()
+  })
+
   it('logout clears localStorage and resets state', async () => {
     localStorageMock.setItem('mcm_admin_token', 'active-token')
 
