@@ -354,6 +354,15 @@ func VerifyActive(ctx context.Context, opts VerifyActiveOptions) VerifyActiveRes
 	}
 }
 
+// waitToken waits for an MQTT operation and returns why it failed. A token that
+// is still pending has no error of its own, so a timeout gets one here.
+func waitToken(token mqtt.Token, timeout time.Duration) error {
+	if !token.WaitTimeout(timeout) {
+		return fmt.Errorf("no answer from the broker within %s", timeout)
+	}
+	return token.Error()
+}
+
 // runPositiveTest connects, subscribes to AllowedTopic, and waits for a
 // message published on the same topic via a second connection. Returns
 // (message, true) on success.
@@ -365,9 +374,9 @@ func runPositiveTest(ctx context.Context, broker string, opts VerifyActiveOption
 	// Subscriber client.
 	subOpts := newPahoOptions(broker, ProbeClientIDPrefix+"sub-"+randSuffix(), opts.Username, opts.Password, opts.TLS, opts.DialTimeout)
 	subClient := mqtt.NewClient(subOpts)
-	if token := subClient.Connect(); !token.WaitTimeout(opts.DialTimeout) || token.Error() != nil {
+	if err := waitToken(subClient.Connect(), opts.DialTimeout); err != nil {
 		subClient.Disconnect(0)
-		return fmt.Sprintf("positive: connect as %q failed: %v", opts.Username, token.Error()), false
+		return fmt.Sprintf("positive: connect as %q failed: %v", opts.Username, err), false
 	}
 	defer subClient.Disconnect(100) //nolint:errcheck
 
@@ -377,22 +386,22 @@ func runPositiveTest(ctx context.Context, broker string, opts VerifyActiveOption
 		default:
 		}
 	})
-	if !subToken.WaitTimeout(opts.SubTimeout) || subToken.Error() != nil {
-		return fmt.Sprintf("positive: subscribe to %q failed: %v", opts.AllowedTopic, subToken.Error()), false
+	if err := waitToken(subToken, opts.SubTimeout); err != nil {
+		return fmt.Sprintf("positive: subscribe to %q failed: %v", opts.AllowedTopic, err), false
 	}
 
 	// Publisher client (separate connection).
 	pubOpts := newPahoOptions(broker, ProbeClientIDPrefix+"pub-"+randSuffix(), opts.Username, opts.Password, opts.TLS, opts.DialTimeout)
 	pubClient := mqtt.NewClient(pubOpts)
-	if token := pubClient.Connect(); !token.WaitTimeout(opts.DialTimeout) || token.Error() != nil {
+	if err := waitToken(pubClient.Connect(), opts.DialTimeout); err != nil {
 		pubClient.Disconnect(0)
-		return fmt.Sprintf("positive: publisher connect failed: %v", token.Error()), false
+		return fmt.Sprintf("positive: publisher connect failed: %v", err), false
 	}
 	defer pubClient.Disconnect(100) //nolint:errcheck
 
 	pubToken := pubClient.Publish(opts.AllowedTopic, 1, false, "mcm-verify")
-	if !pubToken.WaitTimeout(opts.DialTimeout) || pubToken.Error() != nil {
-		return fmt.Sprintf("positive: publish to %q failed: %v", opts.AllowedTopic, pubToken.Error()), false
+	if err := waitToken(pubToken, opts.DialTimeout); err != nil {
+		return fmt.Sprintf("positive: publish to %q failed: %v", opts.AllowedTopic, err), false
 	}
 
 	select {
@@ -415,9 +424,9 @@ func runPositiveTest(ctx context.Context, broker string, opts VerifyActiveOption
 func runNegativeTest(ctx context.Context, broker string, opts VerifyActiveOptions) (string, bool) {
 	clientOpts := newPahoOptions(broker, ProbeClientIDPrefix+"neg-"+randSuffix(), "mcm-verify-nonexistent-user", "mcm-verify-dummy-pass", opts.TLS, opts.DialTimeout)
 	client := mqtt.NewClient(clientOpts)
-	if token := client.Connect(); !token.WaitTimeout(opts.DialTimeout) || token.Error() != nil {
+	if err := waitToken(client.Connect(), opts.DialTimeout); err != nil {
 		client.Disconnect(0)
-		return fmt.Sprintf("negative: connect with unknown user correctly rejected: %v", token.Error()), true
+		return fmt.Sprintf("negative: connect with unknown user correctly rejected: %v", err), true
 	}
 	// We connected — this is the failure case: an unknown user was
 	// accepted. The broker is using the OLD config (no auth check).
@@ -465,15 +474,15 @@ func runDeniedTopicTest(ctx context.Context, broker string, opts VerifyActiveOpt
 
 	clientOpts := newPahoOptions(broker, ProbeClientIDPrefix+"deny-"+randSuffix(), opts.Username, opts.Password, opts.TLS, opts.DialTimeout)
 	client := mqtt.NewClient(clientOpts)
-	if token := client.Connect(); !token.WaitTimeout(opts.DialTimeout) || token.Error() != nil {
+	if err := waitToken(client.Connect(), opts.DialTimeout); err != nil {
 		client.Disconnect(0)
-		return fmt.Sprintf("negative permission: could not authenticate as %q to evaluate the denied topic %q: %v", opts.Username, topic, token.Error()), false
+		return fmt.Sprintf("negative permission: could not authenticate as %q to evaluate the denied topic %q: %v", opts.Username, topic, err), false
 	}
 	defer client.Disconnect(100) //nolint:errcheck
 
 	subToken := client.Subscribe(topic, 1, func(mqtt.Client, mqtt.Message) {})
-	if !subToken.WaitTimeout(opts.SubTimeout) || subToken.Error() != nil {
-		return fmt.Sprintf("negative permission: could not evaluate the denied topic %q: %v", topic, subToken.Error()), false
+	if err := waitToken(subToken, opts.SubTimeout); err != nil {
+		return fmt.Sprintf("negative permission: could not evaluate the denied topic %q: %v", topic, err), false
 	}
 	granted, found := subscriptionResult(subToken, topic)
 	if !found {
