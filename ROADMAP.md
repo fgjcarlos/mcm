@@ -60,7 +60,7 @@ Every work unit of epic #308 landed behind its own pull request, verified with u
 
 ## Remaining work
 
-The core journey is delivered. The known gaps are stated in the [support matrix](./docs/support-matrix.md) and the [product scope](./docs/product-scope.md): five directives per supported version have no dedicated graphical control, the included files of an `include_dir` tree are read but not edited, and the native ACL coverage remains partial. There is no published release yet; the open issues and their milestones are on [GitHub](https://github.com/fgjcarlos/mcm/milestones).
+The core journey is delivered. The known gaps are stated in the [support matrix](./docs/support-matrix.md) and the [product scope](./docs/product-scope.md): five directives per supported version have no dedicated graphical control, the included files of an `include_dir` tree are read but not edited, and the native ACL coverage remains partial. The open issues and their milestones are on [GitHub](https://github.com/fgjcarlos/mcm/milestones).
 
 ## Optional and deferred work
 

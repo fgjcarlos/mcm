@@ -43,14 +43,12 @@ restarts the broker through a shared volume that accepts those two requests
 and nothing else.
 
 ```bash
-git clone https://github.com/fgjcarlos/mcm.git && cd mcm
-
-# There is no published image yet: build it from the commit you checked out.
-docker build --target prod -t "mcm:$(git rev-parse --short HEAD)" .
+# The Compose file and the broker scripts belong to the release: use its tag.
+git clone --branch v0.1.0 https://github.com/fgjcarlos/mcm.git && cd mcm
 
 (umask 077; cat > .env <<EOF
 COMPOSE_FILE=docker-compose.prod.yml
-MCM_IMAGE=mcm:$(git rev-parse --short HEAD)
+MCM_IMAGE=ghcr.io/fgjcarlos/mcm:0.1.0
 MCM_AUTH_JWT_SECRET=$(openssl rand -hex 32)
 MCM_MOSQUITTO_PASSWORD=$(openssl rand -hex 32)
 MCM_SETUP_TOKEN=$(openssl rand -hex 32)
@@ -377,14 +375,7 @@ image → start cycle.
 
 ### Choosing the image
 
-**Today:** there is no tagged release or published image yet. Build the
-`prod` target from a recorded `main` commit
-(`docker build --target prod -t mcm:<commit> .`), set `MCM_IMAGE=mcm:<commit>`
-in `.env`, and in the upgrade steps below rebuild instead of
-`docker compose pull`.
-
-**Once releases are published** (not yet), images will live at
-`ghcr.io/fgjcarlos/mcm`. Pin a specific tag in production — the `latest`
+The images of the releases are at `ghcr.io/fgjcarlos/mcm`. Pin a specific tag in production — the `latest`
 tag moves on every release and is convenient for home labs, not for
 production stability. It never points at a prerelease:
 
@@ -398,6 +389,11 @@ docker compose pull mcm
 docker compose up -d
 ```
 
+To run a commit that is not a release, build it
+(`docker build --target prod -t mcm:<commit> .`), set `MCM_IMAGE=mcm:<commit>`
+in `.env`, and in the upgrade steps below rebuild instead of
+`docker compose pull`.
+
 The release workflow builds multi-arch (`linux/amd64`, `linux/arm64`) with provenance
 attestations and an SBOM. Inspect the manifest digest from the GitHub Release
 page or with `docker buildx imagetools inspect --raw`.
@@ -410,8 +406,7 @@ page or with `docker buildx imagetools inspect --raw`.
 #    The Compose file and the broker scripts belong to the release too:
 #    check out its tag before you continue.
 
-# 2. Pull (or rebuild, before the first release) the new image and
-#    recreate the container.
+# 2. Pull the new image and recreate the container.
 docker compose pull mcm
 docker compose up -d
 

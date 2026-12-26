@@ -67,26 +67,18 @@ record unless you prefer to remain anonymous.
 
 ## Supported versions
 
-MCM has no tagged release yet. Until the first one ships, the only
-supported line is the latest commit on `main`: security fixes land there,
-and older commits are not patched. Build from a recent `main` commit and
-record the commit you deployed.
-
 | Version line            | Support status                  | Security fixes         |
 | ----------------------- | ------------------------------- | ---------------------- |
-| Latest `main` commit    | **Active support**              | Yes                    |
-| Older `main` commits    | **End of life**                 | No — please update     |
+| Latest `0.1.x` release  | **Active support**              | Yes                    |
+| Commits before `0.1.0`  | **End of life**                 | No — please update     |
 
-Once tagged releases exist, this policy applies:
+This policy applies:
 
 - **Critical and high-severity vulnerabilities** are fixed in the latest
   minor and backported to the previous minor for a 30-day overlap window.
 - **Medium and low-severity issues** are fixed in the latest minor only.
 - **The `main` branch** may contain unreleased fixes; production
   deployments should pin a tagged release, not a branch.
-
-This table will be updated with concrete version numbers when the first
-release is tagged.
 
 ---
 
