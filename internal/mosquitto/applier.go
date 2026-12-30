@@ -598,11 +598,7 @@ func (d DockerApplier) Apply(ctx context.Context, req ApplyRequest) error {
 		},
 		// A docker-exec failure here is reported, not retried.
 		resignal: func() error {
-			runner := d.Runner
-			if runner == nil {
-				runner = ExecRunner{}
-			}
-			_, err := runner.Run(context.Background(), "docker", "exec", d.ContainerName, "kill", "-HUP", "1")
+			_, err := d.signalReload()
 			return err
 		},
 		cleanupWarning: "mosquitto: recovery journal cleanup after successful docker apply failed; next startup will clean it",
@@ -615,14 +611,22 @@ func (d DockerApplier) ReloadBrokerOnly() error {
 	if d.ContainerName == "" {
 		return fmt.Errorf("docker applier: container_name must not be empty")
 	}
+	if output, err := d.signalReload(); err != nil {
+		return fmt.Errorf("docker exec reload: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
+// signalReload sends SIGHUP to the broker outside any request, with a
+// deadline so that a hung Docker daemon cannot block the caller.
+func (d DockerApplier) signalReload() ([]byte, error) {
 	runner := d.Runner
 	if runner == nil {
 		runner = ExecRunner{}
 	}
-	if output, err := runner.Run(context.Background(), "docker", "exec", d.ContainerName, "kill", "-HUP", "1"); err != nil {
-		return fmt.Errorf("docker exec reload: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	return nil
+	ctx, cancel := context.WithTimeout(context.Background(), internalRollbackTimeout)
+	defer cancel()
+	return runner.Run(ctx, "docker", "exec", d.ContainerName, "kill", "-HUP", "1")
 }
 
 // RestartBroker restarts the broker container so that a change Mosquitto
