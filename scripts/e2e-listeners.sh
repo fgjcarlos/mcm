@@ -6,13 +6,8 @@
 # this script does not run Docker Compose itself.
 set -euo pipefail
 
-readonly GREEN='\033[0;32m'
-readonly RED='\033[0;31m'
-readonly YELLOW='\033[0;33m'
-readonly RESET='\033[0m'
-
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "${REPO_ROOT}/scripts/lib-e2e-stack.sh"
+# shellcheck source=lib-e2e.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib-e2e.sh"
 use_e2e_stack listeners
 MCM_BASE_URL="${MCM_BASE_URL:-http://127.0.0.1:${MCM_PORT}}"
 MCM_E2E_LISTENER_PORT="${MCM_E2E_LISTENER_PORT:-1884}"
@@ -23,77 +18,18 @@ MCM_MOSQUITTO_USERNAME="${MCM_MOSQUITTO_USERNAME:-admin}"
 MCM_MOSQUITTO_PASSWORD="${MCM_MOSQUITTO_PASSWORD:-mcm-dev-broker-password}"
 export MCM_MOSQUITTO_USERNAME MCM_MOSQUITTO_PASSWORD
 
-if [[ -z "${MCM_AUTH_TOKEN:-}" ]]; then
-    printf '%b\n' "${RED}✗ MCM_AUTH_TOKEN is required${RESET}" >&2
-    exit 1
-fi
+[[ -n "${MCM_AUTH_TOKEN:-}" ]] || fail 'MCM_AUTH_TOKEN is required'
+HOST_URL="$MCM_BASE_URL"
+TOKEN="$MCM_AUTH_TOKEN"
 
-TMP_FILES=()
-cleanup() {
-    local exit_code=$?
-    local file
-    for file in "${TMP_FILES[@]}"; do
-        rm -f "$file"
-    done
-    exit "$exit_code"
-}
-trap cleanup EXIT
+trap e2e_exit_removing_tmp_files EXIT
 
-pass() {
-    printf '%b\n' "${GREEN}✓ step $1: $2${RESET}"
-}
-
-fail() {
-    printf '%b\n' "${RED}✗ $1${RESET}" >&2
-    exit 1
-}
-
-skip() {
-    printf '%b\n' "${YELLOW}SKIP: $1${RESET}"
-}
-
-response_file() {
-    RESPONSE_FILE="$(mktemp)"
-    TMP_FILES+=("$RESPONSE_FILE")
-}
-
-wait_for_ready() {
-    local deadline=$((SECONDS + 30))
-    while (( SECONDS < deadline )); do
-        if curl -fsS "${MCM_BASE_URL}/readyz" >/dev/null; then
-            pass 1 "wait_for_ready"
-            return
-        fi
-        sleep 1
-    done
-    fail "MCM did not become ready at ${MCM_BASE_URL}/readyz within 30 seconds"
-}
-
-post_json() {
-    local endpoint="$1"
-    local payload="$2"
-    local output="$3"
-    curl -sS -o "$output" -w '%{http_code}' \
-        -X POST "${MCM_BASE_URL}${endpoint}" \
-        -H "Authorization: Bearer ${MCM_AUTH_TOKEN}" \
-        -H 'Content-Type: application/json' \
-        -d "$payload" || printf '000'
-}
+post_json() { e2e_post_json "$@" || printf '000'; }
 
 # post_json_mfa sends a request that needs a recent MFA proof. The proof is
 # bound to the session that requested it, so the request runs as the
 # operator scripts/mfa-step-up.sh created.
-post_json_mfa() {
-    local endpoint="$1"
-    local payload="$2"
-    local output="$3"
-    curl -sS -o "$output" -w '%{http_code}' \
-        -X POST "${MCM_BASE_URL}${endpoint}" \
-        -H "Authorization: Bearer ${MFA_TOKEN}" \
-        -H "X-MCM-MFA: ${MFA_PROOF}" \
-        -H 'Content-Type: application/json' \
-        -d "$payload" || printf '000'
-}
+post_json_mfa() { e2e_post_json_mfa "$@" || printf '000'; }
 
 preview() {
     local desired="$1"
@@ -142,15 +78,14 @@ except Exception:
 PY
 }
 
-wait_for_ready
+e2e_wait_until 30 1 curl -fsS -o /dev/null "${MCM_BASE_URL}/readyz" \
+    || fail "MCM did not become ready at ${MCM_BASE_URL}/readyz within 30 seconds"
+pass 1 "wait_for_ready"
 
 # Applying listeners requires a recent MFA proof. The helper creates a
 # dedicated operator, enrolls TOTP for it and exchanges an unused time step
 # for the proof; the bootstrap token keeps its plain use for everything else.
-read -r MFA_TOKEN MFA_PROOF <<<"$("${REPO_ROOT}/scripts/mfa-step-up.sh" "$MCM_BASE_URL" "$MCM_AUTH_TOKEN")"
-if [[ -z "$MFA_PROOF" ]]; then
-    fail 'could not obtain a recent MFA proof'
-fi
+e2e_mfa_step_up "$MCM_BASE_URL" "$MCM_AUTH_TOKEN" || fail 'could not obtain a recent MFA proof'
 printf '%s\n' 'recent MFA proof acquired'
 printf '%s\n' "Listener Compose context: path=${MCM_MOSQUITTO_COMPOSE_PATH:-not set}, service=${MCM_MOSQUITTO_SERVICE}"
 

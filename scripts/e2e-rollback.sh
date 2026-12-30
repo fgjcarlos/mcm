@@ -41,16 +41,10 @@
 #   1  any invariant failed (see the failing step's stderr).
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
-# The MCM container reaches the Docker daemon through the host's socket
-# group. The image bakes the conventional GID at build time, but the
-# socket of this host (and of a CI runner) can live under another GID.
-# shellcheck source=lib-docker-host-gid.sh
-source "${REPO_ROOT}/scripts/lib-docker-host-gid.sh"
+# shellcheck source=lib-e2e.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib-e2e.sh"
+# The MCM container reaches the Docker daemon through the host's socket group.
 export_docker_host_gid
-source "${REPO_ROOT}/scripts/lib-e2e-admin.sh"
-source "${REPO_ROOT}/scripts/lib-e2e-stack.sh"
 use_e2e_stack rollback
 
 COMPOSE="docker compose"
@@ -67,30 +61,15 @@ cleanup() {
     echo "--- e2e-rollback: tearing down (exit=$exit_code) ---"
     # Make sure mosquitto is running again so the down -v cleanup works.
     (cd "$REPO_ROOT" && $COMPOSE start mosquitto >/dev/null 2>&1) || true
-    (cd "$REPO_ROOT" && $COMPOSE down -v --remove-orphans >/dev/null 2>&1) || true
+    e2e_down --remove-orphans
     exit "$exit_code"
 }
 
-if ! command -v jq >/dev/null 2>&1; then
-    echo "--- e2e-rollback: installing jq ---"
-    if command -v apt-get >/dev/null 2>&1; then
-        sudo apt-get update -qq && sudo apt-get install -y -qq jq
-    elif command -v dnf >/dev/null 2>&1; then
-        sudo dnf install -y jq
-    elif command -v apk >/dev/null 2>&1; then
-        sudo apk add --no-cache jq
-    else
-        echo "Cannot install jq: no supported package manager found" >&2
-        exit 1
-    fi
-fi
+e2e_ensure_jq e2e-rollback
 
 cd "$REPO_ROOT"
 
-if [ -f ".env" ]; then
-    echo "Refusing to run: .env exists in repo root. Remove it before running the e2e rollback test." >&2
-    exit 1
-fi
+e2e_refuse_env_file "Refusing to run: .env exists in repo root. Remove it before running the e2e rollback test."
 
 # Only from here on: a refusal above must not tear down the stack (and the
 # volumes) of the operator.
@@ -102,75 +81,23 @@ echo "--- e2e-rollback: up ---"
 $COMPOSE up -d --no-build
 
 echo "--- e2e-rollback: waiting for /livez (${WAIT_SECONDS}s budget) ---"
-ready=0
-for i in $(seq 1 "$WAIT_SECONDS"); do
-    if curl -fsS "${HOST_URL}/livez" >/dev/null 2>&1; then
-        echo "livez ready after ${i}s"
-        ready=1
-        break
-    fi
-    sleep 1
-done
-if [ "$ready" -ne 1 ]; then
-    echo "MCM did not become live within ${WAIT_SECONDS}s" >&2
-    $COMPOSE logs --no-color mcm >&2 || true
+if ! e2e_wait_live "${HOST_URL}/livez" "$WAIT_SECONDS"; then
+    e2e_logs --no-color mcm
     exit 1
 fi
-
-ADMIN_PASSWORD="$MCM_BOOTSTRAP_ADMIN_PASSWORD"
 
 echo "--- e2e-rollback: POST /api/v1/auth/login ---"
-login_body="$(mktemp)"
-login_code="$(curl -sS -o "$login_body" -w '%{http_code}' \
-    -X POST "${HOST_URL}/api/v1/auth/login" \
-    -H 'Content-Type: application/json' \
-    -d "{\"username\":\"admin\",\"password\":\"${ADMIN_PASSWORD}\"}" || echo "000")"
-if [ "$login_code" != "200" ]; then
-    echo "login failed with HTTP $login_code:" >&2
-    cat "$login_body" >&2
-    rm -f "$login_body"
-    exit 1
-fi
-TOKEN="$(jq -r '.token // .access_token // .jwt // empty' "$login_body")"
-rm -f "$login_body"
+e2e_admin_login "$MCM_BOOTSTRAP_ADMIN_PASSWORD"
 
-# --- Recent MFA -----------------------------------------------------------
-# Sensitive operations require a recent, session-bound MFA proof. The
-# helper enrolls TOTP for the authenticated account (fresh stacks only),
-# confirms it, and exchanges an unused time step for the proof.
-read -r MFA_TOKEN MFA_PROOF <<<"$("${REPO_ROOT}/scripts/mfa-step-up.sh" "$HOST_URL" "$TOKEN")"
-if [ -z "$MFA_PROOF" ]; then
-    echo "could not obtain a recent MFA proof" >&2
-    exit 1
-fi
-echo "recent MFA proof acquired"
+e2e_require_mfa
 if [ -z "$TOKEN" ]; then
     echo "login returned 200 but no token field was present" >&2
     exit 1
 fi
 
-auth_curl() {
-    local method="$1"
-    local path="$2"
-    local body="${3:-}"
-    if [ -n "$body" ]; then
-        curl -sS -X "$method" "$HOST_URL$path" \
-            -H "Authorization: Bearer ${TOKEN}" \
-            -H 'Content-Type: application/json' \
-            -d "$body"
-    else
-        curl -sS -X "$method" "$HOST_URL$path" \
-            -H "Authorization: Bearer ${TOKEN}"
-    fi
-}
-
 echo "--- e2e-rollback: POST /api/v1/mqtt-users (create ${KEEP_USER}) ---"
 user_body="$(mktemp)"
-user_code="$(curl -sS -o "$user_body" -w '%{http_code}' \
-    -X POST "${HOST_URL}/api/v1/mqtt-users" \
-    -H "Authorization: Bearer ${TOKEN}" \
-    -H 'Content-Type: application/json' \
-    -d "{\"username\":\"${KEEP_USER}\"}" || echo "000")"
+user_code="$(e2e_post_json /api/v1/mqtt-users "{\"username\":\"${KEEP_USER}\"}" "$user_body" || echo "000")"
 if [ "$user_code" != "201" ]; then
     echo "create mqtt-user failed with HTTP $user_code:" >&2
     cat "$user_body" >&2
@@ -186,11 +113,8 @@ fi
 
 echo "--- e2e-rollback: POST /api/v1/acls (grant ${KEEP_USER} on ${KEEP_TOPIC}) ---"
 acl_body="$(mktemp)"
-acl_code="$(curl -sS -o "$acl_body" -w '%{http_code}' \
-    -X POST "${HOST_URL}/api/v1/acls" \
-    -H "Authorization: Bearer ${TOKEN}" \
-    -H 'Content-Type: application/json' \
-    -d "{\"principal\":\"${KEEP_USER}\",\"topic_filter\":\"${KEEP_TOPIC}\",\"permission\":\"readwrite\"}" || echo "000")"
+acl_code="$(e2e_post_json /api/v1/acls \
+    "{\"principal\":\"${KEEP_USER}\",\"topic_filter\":\"${KEEP_TOPIC}\",\"permission\":\"readwrite\"}" "$acl_body" || echo "000")"
 if [ "$acl_code" != "201" ]; then
     echo "create acl failed with HTTP $acl_code:" >&2
     cat "$acl_body" >&2
@@ -209,16 +133,12 @@ fi
 
 echo "--- e2e-rollback: POST /api/v1/deployments/apply (initial) ---"
 apply_body="$(mktemp)"
-apply_code="$(curl -sS -o "$apply_body" -w '%{http_code}' \
-    -X POST "${HOST_URL}/api/v1/deployments/apply" \
-    -H "X-MCM-MFA: ${MFA_PROOF}" \
-    -H "Authorization: Bearer ${MFA_TOKEN}" \
-    -H 'Content-Type: application/json' \
-    -d "{\"revision_id\":\"${REVISION_ID}\"}" || echo "000")"
+apply_code="$(e2e_post_json_mfa /api/v1/deployments/apply \
+    "{\"revision_id\":\"${REVISION_ID}\"}" "$apply_body" || echo "000")"
 if [ "$apply_code" != "200" ]; then
     echo "initial deploy apply failed with HTTP $apply_code:" >&2
     cat "$apply_body" >&2
-    $COMPOSE logs --no-color mcm >&2 || true
+    e2e_logs --no-color mcm
     rm -f "$apply_body"
     exit 1
 fi
@@ -259,12 +179,8 @@ fi
 
 echo "--- e2e-rollback: POST /api/v1/deployments/apply (must fail and roll back) ---"
 fail_body="$(mktemp)"
-fail_code="$(curl -sS -o "$fail_body" -w '%{http_code}' \
-    -X POST "${HOST_URL}/api/v1/deployments/apply" \
-    -H "X-MCM-MFA: ${MFA_PROOF}" \
-    -H "Authorization: Bearer ${MFA_TOKEN}" \
-    -H 'Content-Type: application/json' \
-    -d "{\"revision_id\":\"${REVISION_ID}\"}" || echo "000")"
+fail_code="$(e2e_post_json_mfa /api/v1/deployments/apply \
+    "{\"revision_id\":\"${REVISION_ID}\"}" "$fail_body" || echo "000")"
 # Either HTTP 500 (apply error) or some other error code is acceptable,
 # but the request MUST NOT return 200 with status=active_verified.
 if [ "$fail_code" = "200" ]; then
@@ -311,13 +227,9 @@ echo "$deploy_records" | grep -qE '^[0-9]+\|failed\|' && echo "latest deployment
 echo "--- e2e-rollback: restarting mosquitto and verifying snapshot config is served ---"
 $COMPOSE start mosquitto
 # Wait for mosquitto to be healthy.
-for i in $(seq 1 60); do
-    if $COMPOSE ps mosquitto 2>/dev/null | grep -q "(healthy)"; then
-        echo "mosquitto healthy after ${i}s"
-        break
-    fi
-    sleep 1
-done
+if e2e_poll 60 1 e2e_mosquitto_healthy; then
+    echo "mosquitto healthy after ${E2E_ATTEMPT}s"
+fi
 sleep "$RELOAD_SETTLE_SECONDS"
 
 # Verify the snapshot user can publish (the broker reloaded the
