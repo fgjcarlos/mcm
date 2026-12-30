@@ -31,14 +31,9 @@ func NewMFAEnrollment(issuer, username string) (MFAEnrollment, error) {
 	return MFAEnrollment{Secret: key.Secret(), OTPAuthURL: key.URL()}, nil
 }
 
-// VerifyTOTP checks code against secret at the given instant. Allows a one-step
-// skew so a code that was valid 30s ago still works for slow networks.
-func VerifyTOTP(secret, code string, now time.Time) bool {
-	_, ok := MatchTOTPStep(secret, code, now)
-	return ok
-}
-
-// MatchTOTPStep returns the accepted TOTP time-step counter for code. The step is
+// MatchTOTPStep checks code against secret at the given instant, with a one-step
+// skew so a code that was valid 30s ago still works for slow networks. It returns
+// the accepted TOTP time-step counter, which is
 // persisted by callers to reject replay of a previously accepted TOTP window.
 func MatchTOTPStep(secret, code string, now time.Time) (int64, bool) {
 	if strings.TrimSpace(secret) == "" || strings.TrimSpace(code) == "" {

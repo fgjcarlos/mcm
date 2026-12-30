@@ -100,26 +100,6 @@ const (
 	DefaultUnsubscribe DefaultType = "unsubscribe"
 )
 
-// DefaultTypes lists every accepted default type, in a stable order.
-func DefaultTypes() []DefaultType {
-	return []DefaultType{
-		DefaultPublishClientSend,
-		DefaultPublishClientReceive,
-		DefaultSubscribe,
-		DefaultUnsubscribe,
-	}
-}
-
-// Valid reports whether t is a default type the plugin accepts.
-func (t DefaultType) Valid() bool {
-	for _, known := range DefaultTypes() {
-		if t == known {
-			return true
-		}
-	}
-	return false
-}
-
 // ACL is one access control entry of a role.
 type ACL struct {
 	// Type is the event the entry applies to.

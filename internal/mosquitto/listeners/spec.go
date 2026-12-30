@@ -1,8 +1,6 @@
 package listeners
 
 import (
-	"bufio"
-	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -105,89 +103,6 @@ func RenderAll(specs []ListenerSpec) (string, error) {
 		blocks = append(blocks, strings.TrimSuffix(block, "\n"))
 	}
 	return strings.Join(blocks, "\n\n") + "\n", nil
-}
-
-// ParseSpec parses one listener block produced by Render.
-func ParseSpec(text string) (ListenerSpec, error) {
-	var spec ListenerSpec
-	var headerFound bool
-
-	scanner := bufio.NewScanner(strings.NewReader(text))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-		if fields[0] == "listener" {
-			if headerFound || len(fields) != 3 {
-				return ListenerSpec{}, ErrInvalidSpec
-			}
-			port, err := strconv.Atoi(fields[1])
-			if err != nil {
-				return ListenerSpec{}, ErrInvalidSpec
-			}
-			spec.Port, spec.Bind, headerFound = port, fields[2], true
-			continue
-		}
-		if !headerFound || len(fields) < 2 {
-			return ListenerSpec{}, ErrInvalidSpec
-		}
-		if fields[0] == "protocol" {
-			if len(fields) != 2 {
-				return ListenerSpec{}, ErrInvalidSpec
-			}
-			protocol := Protocol(strings.ToLower(fields[1]))
-			if !protocol.IsValid() {
-				return ListenerSpec{}, ErrInvalidSpec
-			}
-			spec.Protocols = append(spec.Protocols, protocol)
-			continue
-		}
-
-		value, err := parseOptionValue(strings.TrimSpace(strings.TrimPrefix(line, fields[0])))
-		if err != nil {
-			return ListenerSpec{}, ErrInvalidSpec
-		}
-		if spec.Options == nil {
-			spec.Options = make(map[string]string)
-		}
-		if _, exists := spec.Options[fields[0]]; exists {
-			return ListenerSpec{}, ErrInvalidSpec
-		}
-		spec.Options[fields[0]] = value
-	}
-	if err := scanner.Err(); err != nil {
-		return ListenerSpec{}, err
-	}
-	if !headerFound {
-		return ListenerSpec{}, ErrInvalidSpec
-	}
-	if err := Normalize(&spec); err != nil {
-		return ListenerSpec{}, err
-	}
-	issues, _ := Validate([]ListenerSpec{spec})
-	if len(issues) != 0 {
-		return ListenerSpec{}, ErrInvalidSpec
-	}
-	return spec, nil
-}
-
-func parseOptionValue(value string) (string, error) {
-	if strings.HasPrefix(value, "\"") {
-		unquoted, err := strconv.Unquote(value)
-		if err != nil {
-			return "", err
-		}
-		return unquoted, nil
-	}
-	if strings.ContainsAny(value, " \t") {
-		return "", errors.New("unquoted option value contains whitespace")
-	}
-	return value, nil
 }
 
 func renderOptionValue(value string) string {

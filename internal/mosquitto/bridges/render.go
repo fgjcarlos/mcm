@@ -2,7 +2,6 @@ package bridges
 
 import (
 	"strconv"
-	"strings"
 
 	"github.com/fgjcarlos/mcm/internal/mosquitto/conf"
 )
@@ -198,26 +197,6 @@ func renderTopic(rule TopicRule) conf.Item {
 		Indent: optionIndent,
 		Line:   -1,
 	}
-}
-
-// Render returns the conf text of a document. It is used by the tests and
-// by the callers that need the bridge section without the rest of the
-// file.
-func Render(doc Document) string {
-	items := renderDocument(doc)
-	var buf strings.Builder
-	for _, it := range items {
-		for i := 0; i < it.Indent; i++ {
-			buf.WriteByte(' ')
-		}
-		buf.WriteString(it.Key)
-		for _, value := range it.Values {
-			buf.WriteByte(' ')
-			buf.WriteString(value)
-		}
-		buf.WriteByte('\n')
-	}
-	return buf.String()
 }
 
 func formatBool(value *bool) string {

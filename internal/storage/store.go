@@ -741,17 +741,6 @@ func SQLiteDSN(path string) string {
 	return sqliteDSNBase(path) + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)"
 }
 
-// SQLiteBackupDSN builds a read-intent DSN for use by the backup command when
-// opening either the source database (for VACUUM INTO) or a backup artifact
-// (for validation). It intentionally omits journal_mode(WAL): setting
-// journal_mode on the backup artifact would convert it from DELETE mode to WAL,
-// which is an unwanted and irreversible side-effect on the artifact file. Only
-// busy_timeout is applied so that VACUUM INTO retries under write pressure from
-// the server process instead of returning SQLITE_BUSY immediately.
-func SQLiteBackupDSN(path string) string {
-	return sqliteDSNBase(path) + "?_pragma=busy_timeout(5000)"
-}
-
 // Open opens a SQLite database and ensures the schema is initialized.
 func Open(path string) (*Store, error) {
 	if path == "" {

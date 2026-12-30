@@ -109,10 +109,6 @@ func persistJournal(path string, journal recoveryJournal) error {
 	return nil
 }
 
-func (f FileApplier) writeRecoveryJournalForTest(entries []recoveryEntry) error {
-	return createRecoveryJournal(f.recoveryJournalPath(), entries)
-}
-
 func createRecoveryJournal(path string, entries []recoveryEntry) error {
 	if len(entries) == 0 || len(entries) > maxRecoveryEntries {
 		return fmt.Errorf("recovery entry count must be between 1 and %d", maxRecoveryEntries)
@@ -333,9 +329,6 @@ func (d DockerApplier) RecoverInterruptedApply() (bool, error) {
 		_, err := runner.Run(context.Background(), "docker", "exec", d.ContainerName, "kill", "-HUP", "1")
 		return err
 	})
-}
-func (d DockerApplier) writeRecoveryJournalForTest(entries []recoveryEntry) error {
-	return createRecoveryJournal(d.recoveryJournalPath(), entries)
 }
 
 // InterruptedApplyRecoverer is implemented by appliers that keep a durable

@@ -733,10 +733,10 @@ func TestEnvTLSCertFilesWiring(t *testing.T) {
 }
 
 // TestParseExampleYAMLEveryBinding works through the full Default() +
-// ExampleYAML() + env-override pipeline for the new bindings. This is the
+// exampleYAML() + env-override pipeline for the new bindings. This is the
 // "ExampleYAML still parses" guard extended to the expanded env surface.
 func TestParseExampleYAMLEveryBinding(t *testing.T) {
-	if _, err := Parse([]byte(ExampleYAML())); err != nil {
+	if _, err := Parse([]byte(exampleYAML())); err != nil {
 		t.Fatalf("Parse returned error for ExampleYAML: %v", err)
 	}
 }
@@ -828,7 +828,7 @@ func TestRetiredSettingsWarnAndDoNotStopMCM(t *testing.T) {
 	t.Setenv("MCM_ALERTING_COOLDOWN", "") // empty counts as unset
 
 	path := filepath.Join(t.TempDir(), "mcm.yaml")
-	file := strings.Replace(ExampleYAML(), "  login_lockout:\n", "  login_lockout:\n    cooldown: 1h\n", 1)
+	file := strings.Replace(exampleYAML(), "  login_lockout:\n", "  login_lockout:\n    cooldown: 1h\n", 1)
 	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -854,7 +854,7 @@ func TestRetiredSettingsWarnAndDoNotStopMCM(t *testing.T) {
 // A misspelled option of the file is still an error.
 func TestUnknownYAMLOptionFailsNextToARetiredOne(t *testing.T) {
 	minimalLoadEnv(t)
-	_, err := Parse([]byte(ExampleYAML() + "\nalertin:\n  cooldown: 5m\n"))
+	_, err := Parse([]byte(exampleYAML() + "\nalertin:\n  cooldown: 5m\n"))
 	if err == nil || !strings.Contains(err.Error(), "alertin") {
 		t.Errorf("Parse error = %v, want it to name the unknown option", err)
 	}
@@ -919,4 +919,15 @@ func TestApplyEnvOverridesEmptyEnvMapNoError(t *testing.T) {
 	if _, err := Load(""); err != nil {
 		t.Fatalf("Load with no MCM_* env vars set should succeed, got: %v", err)
 	}
+}
+
+// EnvBindingNames returns the sorted list of every MCM_* env var name in
+// the canonical table. Tests and docs use it to assert coverage.
+func EnvBindingNames() []string {
+	names := make([]string, 0, len(envBindings))
+	for _, b := range envBindings {
+		names = append(names, b.Name)
+	}
+	sort.Strings(names)
+	return names
 }

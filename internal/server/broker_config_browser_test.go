@@ -115,7 +115,7 @@ func TestBrokerConfigurationBrowserJourney(t *testing.T) {
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		probeCtx, probeCancel := context.WithTimeout(ctx, time.Second)
-		result := diagnostics.CheckMQTTConnectivity(probeCtx, brokerCfg)
+		result := diagnostics.VerifyActive(probeCtx, diagnostics.VerifyActiveOptions{Config: brokerCfg, Username: brokerCfg.Username, Password: brokerCfg.Password, AllowedTopic: "mcm/ready"})
 		probeCancel()
 		if result.OK {
 			break
