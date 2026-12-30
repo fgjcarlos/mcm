@@ -14,6 +14,7 @@ import (
 	"github.com/fgjcarlos/mcm/internal/diagnostics"
 	"github.com/fgjcarlos/mcm/internal/dynsec"
 	"github.com/fgjcarlos/mcm/internal/mosquitto/catalog"
+	"github.com/fgjcarlos/mcm/internal/mosquitto/conf"
 	"github.com/fgjcarlos/mcm/internal/mosquitto/plugins"
 	"github.com/fgjcarlos/mcm/internal/storage"
 )
@@ -475,6 +476,29 @@ func TestAdoptDynSecMigratesTheFileBackend(t *testing.T) {
 	}
 	if _, err := os.Stat(confPath); err != nil {
 		t.Fatalf("the configuration file is gone: %v", err)
+	}
+}
+
+func TestAdoptDynSecRedactsTheBridgeSecrets(t *testing.T) {
+	const secret = "bridge-secret-value"
+	svc, _ := pluginService(t, "connection plant\naddress remote:1883\nremote_password "+secret+"\npassword_file /mosquitto/config/passwd\n")
+	svc.mosquittoCfg.Username = "mcm"
+	svc.mosquittoCfg.Password = "mcm-password"
+	svc.mosquittoCfg.ConfigDir = t.TempDir()
+
+	result, err := svc.AdoptDynSec(context.Background(), "admin")
+	if err != nil {
+		t.Fatalf("AdoptDynSec: %v", err)
+	}
+	if !strings.Contains(result.ConfigDiff, "remote_password "+conf.SecretMask) || strings.Contains(result.ConfigDiff, secret) {
+		t.Errorf("the diff does not mask the bridge password:\n%s", result.ConfigDiff)
+	}
+	rev, err := svc.brokerCfgStore.GetBrokerConfigRevision(context.Background(), result.ConfigRevisionID)
+	if err != nil {
+		t.Fatalf("get the revision: %v", err)
+	}
+	if !strings.Contains(rev.ConfRendered, "remote_password "+secret) {
+		t.Errorf("the stored revision lost the bridge password:\n%s", rev.ConfRendered)
 	}
 }
 

@@ -359,7 +359,7 @@ func (s *Service) previewAdoptionConfig(ctx context.Context, actor string, parse
 	if err := s.brokerCfgStore.InsertBrokerConfigRevision(ctx, rev); err != nil {
 		return "", "", fmt.Errorf("store dynamic security adoption revision: %w", err)
 	}
-	return revisionID, diff, nil
+	return revisionID, conf.RedactSecrets(diff), nil
 }
 
 // removeFileBackend drops the directives of the file backend from a

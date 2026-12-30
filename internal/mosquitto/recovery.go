@@ -322,11 +322,7 @@ func (f FileApplier) RecoverInterruptedApply() (bool, error) {
 }
 func (d DockerApplier) RecoverInterruptedApply() (bool, error) {
 	return recoverApply(d.recoveryJournalPath(), func() error {
-		runner := d.Runner
-		if runner == nil {
-			runner = ExecRunner{}
-		}
-		_, err := runner.Run(context.Background(), "docker", "exec", d.ContainerName, "kill", "-HUP", "1")
+		_, err := d.signalReload()
 		return err
 	})
 }

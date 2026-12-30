@@ -61,9 +61,11 @@ WAIT_SECONDS="${E2E_ROLLBACK_WAIT_SECONDS:-180}"
 RELOAD_SETTLE_SECONDS="${E2E_ROLLBACK_RELOAD_SETTLE:-5}"
 KEEP_USER="rollback-user"
 KEEP_TOPIC="rollback/test/keep"
+SNAP_DIR=""
 
 cleanup() {
     local exit_code=$?
+    [ -z "$SNAP_DIR" ] || rm -rf "$SNAP_DIR"
     echo "--- e2e-rollback: tearing down (exit=$exit_code) ---"
     # Make sure mosquitto is running again so the down -v cleanup works.
     (cd "$REPO_ROOT" && $COMPOSE start mosquitto >/dev/null 2>&1) || true
@@ -233,7 +235,6 @@ echo "initial apply OK, status=active_verified"
 # Snapshot the on-disk ACL/passwd files. After the rollback these must
 # be byte-identical.
 SNAP_DIR="$(mktemp -d)"
-trap 'rm -rf "$SNAP_DIR"; cleanup' EXIT
 
 echo "--- e2e-rollback: snapshotting on-disk ACL/passwd ---"
 $COMPOSE exec -T mcm sh -c '

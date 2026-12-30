@@ -123,3 +123,9 @@ if grep -En 'mcm_default|mcm-mosquitto|mcm-server|:8080\}|-p mcm([^-]|$)' "${e2e
     fail 'an e2e script still names the dev stack'
 fi
 pass 'CI and scripts agree on the isolated names'
+
+# cleanup reads $? first: a command before it in the trap turns a failure into exit 0.
+if grep -En "^ *trap '.*; *cleanup" "$ROOT"/scripts/*.sh "$ROOT"/scripts/tests/*.sh; then
+    fail 'an EXIT trap runs a command before cleanup and hides the failure'
+fi
+pass 'no EXIT trap hides a failed check'
