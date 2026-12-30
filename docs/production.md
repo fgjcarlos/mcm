@@ -44,11 +44,11 @@ and nothing else.
 
 ```bash
 # The Compose file and the broker scripts belong to the release: use its tag.
-git clone --branch v0.1.0 https://github.com/fgjcarlos/mcm.git && cd mcm
+git clone --branch v0.1.1 https://github.com/fgjcarlos/mcm.git && cd mcm
 
 (umask 077; cat > .env <<EOF
 COMPOSE_FILE=docker-compose.prod.yml
-MCM_IMAGE=ghcr.io/fgjcarlos/mcm:0.1.0
+MCM_IMAGE=ghcr.io/fgjcarlos/mcm:0.1.1
 MCM_AUTH_JWT_SECRET=$(openssl rand -hex 32)
 MCM_MOSQUITTO_PASSWORD=$(openssl rand -hex 32)
 MCM_SETUP_TOKEN=$(openssl rand -hex 32)
@@ -380,8 +380,8 @@ tag moves on every release and is convenient for home labs, not for
 production stability. It never points at a prerelease:
 
 ```bash
-# In .env. Release v0.1.0 is image tag 0.1.0, without the v.
-MCM_IMAGE=ghcr.io/fgjcarlos/mcm:0.1.0
+# In .env. Release v0.1.1 is image tag 0.1.1, without the v.
+MCM_IMAGE=ghcr.io/fgjcarlos/mcm:0.1.1
 ```
 
 ```bash
