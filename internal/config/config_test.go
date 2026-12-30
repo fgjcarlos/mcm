@@ -75,7 +75,7 @@ logging:
 }
 
 func TestExampleYAMLParses(t *testing.T) {
-	if _, err := Parse([]byte(ExampleYAML())); err != nil {
+	if _, err := Parse([]byte(exampleYAML())); err != nil {
 		t.Fatalf("Parse returned error for ExampleYAML: %v", err)
 	}
 }
@@ -574,43 +574,6 @@ logging:
 				}
 			}
 		})
-	}
-}
-
-func TestDefaultPath(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skipf("unix-only: os.UserConfigDir returns %%APPDATA%% on Windows")
-	}
-	temp := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", temp)
-	t.Setenv("HOME", temp)
-
-	path, err := DefaultPath()
-	if err != nil {
-		t.Fatalf("DefaultPath returned error: %v", err)
-	}
-
-	want := filepath.Join(temp, "mcm", "config.yaml")
-	if path != want {
-		t.Fatalf("DefaultPath = %q, want %q", path, want)
-	}
-}
-
-func TestWriteExample(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "mcm.yaml")
-	if err := WriteExample(path); err != nil {
-		t.Fatalf("WriteExample returned error: %v", err)
-	}
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile returned error: %v", err)
-	}
-	if !strings.Contains(string(data), "# MCM configuration") {
-		t.Fatalf("example config missing documentation header; got:\n%s", string(data))
-	}
-	if _, err := Parse(data); err != nil {
-		t.Fatalf("generated init config should be valid, got error: %v", err)
 	}
 }
 

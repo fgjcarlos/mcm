@@ -34,8 +34,8 @@ func TestNewMFAEnrollment(t *testing.T) {
 	}
 }
 
-// TestVerifyTOTP tests TOTP verification with fixed time.
-func TestVerifyTOTP(t *testing.T) {
+// TestMatchTOTPStepAcceptance tests TOTP verification with fixed time.
+func TestMatchTOTPStepAcceptance(t *testing.T) {
 	// Use a fixed time for deterministic TOTP
 	fixedTime := time.Date(2026, 7, 30, 12, 0, 0, 0, time.UTC)
 
@@ -113,9 +113,9 @@ func TestVerifyTOTP(t *testing.T) {
 				testSecret = ""
 			}
 
-			result := VerifyTOTP(testSecret, tt.code, tt.now)
+			_, result := MatchTOTPStep(testSecret, tt.code, tt.now)
 			if result != tt.wantPass {
-				t.Errorf("VerifyTOTP returned %v, want %v", result, tt.wantPass)
+				t.Errorf("MatchTOTPStep accepted = %v, want %v", result, tt.wantPass)
 			}
 		})
 	}
@@ -425,8 +425,8 @@ func TestGenerateRecoveryCodesMultipleCalls(t *testing.T) {
 	}
 }
 
-// TestVerifyTOTPWithWhitespace verifies that codes with whitespace are handled.
-func TestVerifyTOTPWithWhitespace(t *testing.T) {
+// TestMatchTOTPStepAcceptsPaddedCode verifies that codes with whitespace are handled.
+func TestMatchTOTPStepAcceptsPaddedCode(t *testing.T) {
 	fixedTime := time.Date(2026, 7, 30, 12, 0, 0, 0, time.UTC)
 
 	enrollment, err := NewMFAEnrollment("TestIssuer", "testuser")
@@ -446,9 +446,9 @@ func TestVerifyTOTPWithWhitespace(t *testing.T) {
 
 	// Test with whitespace
 	codeWithSpaces := "  " + currentCode + "  "
-	result := VerifyTOTP(secret, codeWithSpaces, fixedTime)
+	_, result := MatchTOTPStep(secret, codeWithSpaces, fixedTime)
 	if !result {
-		t.Error("VerifyTOTP should accept code with whitespace")
+		t.Error("MatchTOTPStep should accept code with whitespace")
 	}
 }
 

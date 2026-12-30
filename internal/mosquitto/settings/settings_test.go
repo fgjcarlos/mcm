@@ -521,21 +521,6 @@ func TestBuildSections(t *testing.T) {
 	}
 }
 
-// TestChangedDirectives checks the helper that tells a SIGHUP apart
-// from a full restart.
-func TestChangedDirectives(t *testing.T) {
-	cat := testCatalog(t)
-	before := parse(t, "persistence true\nmax_keepalive 60\n")
-	after := parse(t, "persistence false\nmax_keepalive 60\n")
-	changed := ChangedDirectives(before, after, cat)
-	if len(changed) != 1 || changed[0] != "persistence" {
-		t.Errorf("changed = %v, want [persistence]", changed)
-	}
-	if got := ChangedDirectives(before, before, cat); len(got) != 0 {
-		t.Errorf("changed = %v, want none", got)
-	}
-}
-
 // TestApply_DoesNotModifyInput makes sure the caller keeps its file.
 func TestApply_DoesNotModifyInput(t *testing.T) {
 	cat := testCatalog(t)

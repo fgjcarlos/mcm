@@ -16,6 +16,7 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/fgjcarlos/mcm/internal/certificate"
+	"github.com/fgjcarlos/mcm/internal/mosquitto"
 	"github.com/fgjcarlos/mcm/internal/mosquitto/catalog"
 	"github.com/fgjcarlos/mcm/internal/mosquitto/listeners"
 	"github.com/fgjcarlos/mcm/internal/storage"
@@ -440,23 +441,29 @@ func (s *ListenerService) Apply(ctx context.Context, revisionID string, confirm 
 	if !bytes.Equal(snapshot, entry.conf) {
 		return ErrListenerPreviewStale
 	}
-	if writeErr := s.confWriter.Write(specs); writeErr != nil {
-		if restoreErr := s.confWriter.Restore(snapshot); restoreErr != nil {
-			return fmt.Errorf("%w: write mosquitto.conf: %v (restore also failed: %v)", ErrListenerRestartFailed, writeErr, restoreErr)
-		}
-		return fmt.Errorf("%w: write mosquitto.conf: %v", ErrListenerRestartFailed, writeErr)
-	}
-
 	target := ""
 	if reader, ok := s.composeReader.(interface{ ComposeService() string }); ok {
 		target = reader.ComposeService()
 	}
-	restartErr := s.restartRunner.Restart(ctx, target)
-	if restartErr != nil {
-		if restoreErr := s.confWriter.Restore(snapshot); restoreErr != nil {
-			return fmt.Errorf("%w: %v (restore also failed: %v)", ErrListenerRestartFailed, restartErr, restoreErr)
-		}
-		return fmt.Errorf("%w: %v", ErrListenerRestartFailed, restartErr)
+	// Unlike a deploy, a failed listener apply restores the file without
+	// restarting the broker again.
+	err = mosquitto.WriteThenActivate(
+		func() error {
+			if err := s.confWriter.Write(specs); err != nil {
+				return fmt.Errorf("write mosquitto.conf: %w", err)
+			}
+			return nil
+		},
+		func() error { return s.restartRunner.Restart(ctx, target) },
+		func(cause error) error {
+			if restoreErr := s.confWriter.Restore(snapshot); restoreErr != nil {
+				return fmt.Errorf("%w: %v (restore also failed: %v)", ErrListenerRestartFailed, cause, restoreErr)
+			}
+			return fmt.Errorf("%w: %v", ErrListenerRestartFailed, cause)
+		},
+	)
+	if err != nil {
+		return err
 	}
 
 	if err := s.store.ReplaceAllListenerSpecs(ctx, entry.rows); err != nil {

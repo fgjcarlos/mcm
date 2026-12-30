@@ -1,3 +1,3 @@
 package diagnostics
 
-// Package diagnostics will contain MCM doctor checks for Mosquitto and runtime dependencies.
+// Package diagnostics verifies that the broker serves a deployed configuration.

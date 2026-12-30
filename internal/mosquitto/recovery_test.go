@@ -513,3 +513,11 @@ func TestRecoverInterruptedRollbackRestoresThePreviousFiles(t *testing.T) {
 		}
 	}
 }
+
+func (f FileApplier) writeRecoveryJournalForTest(entries []recoveryEntry) error {
+	return createRecoveryJournal(f.recoveryJournalPath(), entries)
+}
+
+func (d DockerApplier) writeRecoveryJournalForTest(entries []recoveryEntry) error {
+	return createRecoveryJournal(d.recoveryJournalPath(), entries)
+}

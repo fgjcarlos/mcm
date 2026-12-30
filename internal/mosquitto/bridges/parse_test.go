@@ -356,3 +356,21 @@ func TestRenderOmitsUnsetOptions(t *testing.T) {
 
 func boolPtr(v bool) *bool { return &v }
 func intPtr(v int) *int    { return &v }
+
+// Render returns the conf text of the bridge section alone.
+func Render(doc Document) string {
+	items := renderDocument(doc)
+	var buf strings.Builder
+	for _, it := range items {
+		for i := 0; i < it.Indent; i++ {
+			buf.WriteByte(' ')
+		}
+		buf.WriteString(it.Key)
+		for _, value := range it.Values {
+			buf.WriteByte(' ')
+			buf.WriteString(value)
+		}
+		buf.WriteByte('\n')
+	}
+	return buf.String()
+}

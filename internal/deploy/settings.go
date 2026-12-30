@@ -8,11 +8,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/fgjcarlos/mcm/internal/mosquitto/conf"
 	"github.com/fgjcarlos/mcm/internal/mosquitto/settings"
-	"github.com/fgjcarlos/mcm/internal/storage"
 )
 
 // ---------------------------------------------------------------------------
@@ -138,22 +136,10 @@ func (s *Service) PreviewBrokerSettings(ctx context.Context, actor string, doc s
 		return PreviewResult{}, &SettingsError{Issues: issues}
 	}
 
-	var (
-		preview PreviewResult
-		err     error
-	)
-	if s.mutationCoordinator != nil {
-		s.mutationCoordinator.LockMutations()
-		defer s.mutationCoordinator.UnlockMutations()
-	}
-	preview, err = s.previewBrokerSettingsLocked(ctx, actor, doc)
-	if err != nil {
-		return PreviewResult{}, err
-	}
-	if s.auditFn != nil {
-		s.auditFn(ctx, actor, "deployment.preview", "broker_settings", "", "success", nil)
-	}
-	return preview, nil
+	// Unlike the other previews, the audit entry is written under the lock.
+	defer s.lockMutations()()
+	preview, err := s.previewBrokerSettingsLocked(ctx, actor, doc)
+	return s.finishPreview(ctx, actor, "broker_settings", preview, err)
 }
 
 func (s *Service) previewBrokerSettingsLocked(ctx context.Context, actor string, doc settings.Document) (PreviewResult, error) {
@@ -165,56 +151,7 @@ func (s *Service) previewBrokerSettingsLocked(ctx context.Context, actor string,
 	if err != nil {
 		return PreviewResult{}, err
 	}
-	renderedBytes, err := updated.Render()
-	if err != nil {
-		return PreviewResult{}, fmt.Errorf("render broker config: %w", err)
-	}
-	rendered := string(renderedBytes)
-
-	// Only the directives that changed decide between a SIGHUP and a
-	// restart: a restart-required directive that the operator did not
-	// touch must not block the apply.
-	reloadKind, requiresRestart := classifyChangedDirectives(changed, s.confCatalog)
-
-	baseHash := contentHash(string(body))
-	renderedHash := contentHash(rendered)
-
-	diffStr, err := conf.Diff(s.confPath, s.confPath, body, renderedBytes)
-	if err != nil {
-		return PreviewResult{}, fmt.Errorf("generate conf diff: %w", err)
-	}
-
-	revisionID, err := newRevisionID()
-	if err != nil {
-		return PreviewResult{}, err
-	}
-	changedList := strings.Join(changed, ",")
-	rev := &storage.BrokerConfigRevision{
-		ID:                revisionID,
-		Actor:             actor,
-		BaseConfHash:      baseHash,
-		RenderedConfHash:  renderedHash,
-		BasePath:          s.confPath,
-		ConfRendered:      rendered,
-		ChangedDirectives: &changedList,
-		CreatedAt:         time.Now().UTC(),
-	}
-	if err := s.brokerCfgStore.InsertBrokerConfigRevision(ctx, rev); err != nil {
-		return PreviewResult{}, fmt.Errorf("store broker-settings preview revision: %w", err)
-	}
-
-	return PreviewResult{
-		RevisionID:        revisionID,
-		Kind:              "broker_settings",
-		BaseConfHash:      baseHash,
-		RenderedConfHash:  renderedHash,
-		ConfDiff:          conf.RedactSecrets(diffStr),
-		ConfBody:          conf.RedactSecrets(rendered),
-		ReloadKind:        reloadKind,
-		RequiresRestart:   requiresRestart,
-		ChangedDirectives: changed,
-		HasChanges:        baseHash != renderedHash,
-	}, nil
+	return s.storeFormRevision(ctx, actor, "broker_settings", "broker-settings", body, updated, changed)
 }
 
 // classifyChangedDirectives returns the worst reload_kind across the

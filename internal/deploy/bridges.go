@@ -7,7 +7,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/fgjcarlos/mcm/internal/mosquitto/bridges"
 	"github.com/fgjcarlos/mcm/internal/mosquitto/conf"
@@ -88,34 +87,16 @@ func (s *Service) PreviewBridges(ctx context.Context, actor string, doc bridges.
 		return PreviewResult{}, fmt.Errorf("broker-config store is not configured")
 	}
 
-	var (
-		preview PreviewResult
-		err     error
-	)
-	if s.mutationCoordinator != nil {
-		s.mutationCoordinator.LockMutations()
-		preview, err = s.previewBridgesLocked(ctx, actor, doc)
-		s.mutationCoordinator.UnlockMutations()
-	} else {
-		preview, err = s.previewBridgesLocked(ctx, actor, doc)
-	}
-	if err != nil {
-		return PreviewResult{}, err
-	}
-	if s.auditFn != nil {
-		s.auditFn(ctx, actor, "deployment.preview", "bridges", "", "success", nil)
-	}
-	return preview, nil
+	unlock := s.lockMutations()
+	preview, err := s.previewBridgesLocked(ctx, actor, doc)
+	unlock()
+	return s.finishPreview(ctx, actor, "bridges", preview, err)
 }
 
 func (s *Service) previewBridgesLocked(ctx context.Context, actor string, doc bridges.Document) (PreviewResult, error) {
-	topBytes, err := os.ReadFile(s.confPath)
+	body, parsed, err := s.readBrokerConfig()
 	if err != nil {
-		return PreviewResult{}, fmt.Errorf("read broker config: %w", err)
-	}
-	parsed, err := conf.ParseString(string(topBytes), s.confPath)
-	if err != nil {
-		return PreviewResult{}, fmt.Errorf("parse broker config: %w", err)
+		return PreviewResult{}, err
 	}
 
 	current := bridges.Parse(parsed)
@@ -127,63 +108,14 @@ func (s *Service) previewBridgesLocked(ctx context.Context, actor string, doc br
 	}
 
 	updated := bridges.Apply(parsed, merged)
-	renderedBytes, err := updated.Render()
-	if err != nil {
-		return PreviewResult{}, fmt.Errorf("render broker config: %w", err)
-	}
-	rendered := string(renderedBytes)
-
-	diffStr, err := conf.Diff(s.confPath, s.confPath, topBytes, renderedBytes)
-	if err != nil {
-		return PreviewResult{}, fmt.Errorf("generate conf diff: %w", err)
-	}
-
-	// The reload classification only looks at the directives the revision
-	// actually changes. A bridge is read by Mosquitto at start-up, so a
-	// changed connection needs a restart while an untouched restart
-	// required directive elsewhere must not block the apply.
+	// A bridge is read by Mosquitto at start-up, so a changed connection
+	// needs a restart.
 	changed := changedConnectionDirectives(parsed, updated)
-	reloadKind, requiresRestart := classifyChangedDirectives(changed, s.confCatalog)
-
-	baseHash := contentHash(string(topBytes))
-	renderedHash := contentHash(rendered)
-
-	revisionID, err := newRevisionID()
+	preview, err := s.storeFormRevision(ctx, actor, "bridges", "bridge", body, updated, changed)
 	if err != nil {
 		return PreviewResult{}, err
 	}
-	changedList := strings.Join(changed, ",")
-	rev := &storage.BrokerConfigRevision{
-		ID:                revisionID,
-		Actor:             actor,
-		BaseConfHash:      baseHash,
-		RenderedConfHash:  renderedHash,
-		BasePath:          s.confPath,
-		ConfRendered:      rendered,
-		ChangedDirectives: &changedList,
-		CreatedAt:         time.Now().UTC(),
-	}
-	if err := s.brokerCfgStore.InsertBrokerConfigRevision(ctx, rev); err != nil {
-		return PreviewResult{}, fmt.Errorf("store bridge preview revision: %w", err)
-	}
-
-	preview := PreviewResult{
-		RevisionID:        revisionID,
-		Kind:              "bridges",
-		BaseConfHash:      baseHash,
-		RenderedConfHash:  renderedHash,
-		ConfDiff:          diffStr,
-		ConfBody:          rendered,
-		ReloadKind:        reloadKind,
-		RequiresRestart:   requiresRestart,
-		ChangedDirectives: changed,
-		BridgeIssues:      issues,
-		HasChanges:        baseHash != renderedHash,
-	}
-	// The rendered file holds the bridge passwords. The API never returns
-	// them, so the diff and the body the operator reviews are redacted.
-	preview.ConfDiff = conf.RedactSecrets(preview.ConfDiff)
-	preview.ConfBody = conf.RedactSecrets(preview.ConfBody)
+	preview.BridgeIssues = issues
 	return preview, nil
 }
 

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -713,17 +712,6 @@ var envBindingByName = func() map[string]envBinding {
 	}
 	return m
 }()
-
-// EnvBindingNames returns the sorted list of every MCM_* env var name in
-// the canonical table. Tests and docs use it to assert coverage.
-func EnvBindingNames() []string {
-	names := make([]string, 0, len(envBindings))
-	for _, b := range envBindings {
-		names = append(names, b.Name)
-	}
-	sort.Strings(names)
-	return names
-}
 
 // EnvBindingsMarkdown renders the canonical env-var table as Markdown, in the
 // order of envBindings. It is the body of docs/environment.md, the only

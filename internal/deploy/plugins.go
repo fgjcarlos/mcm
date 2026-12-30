@@ -114,34 +114,16 @@ func (s *Service) PreviewPlugins(ctx context.Context, actor string, doc plugins.
 		return PreviewResult{}, fmt.Errorf("broker-config store is not configured")
 	}
 
-	var (
-		preview PreviewResult
-		err     error
-	)
-	if s.mutationCoordinator != nil {
-		s.mutationCoordinator.LockMutations()
-		preview, err = s.previewPluginsLocked(ctx, actor, doc)
-		s.mutationCoordinator.UnlockMutations()
-	} else {
-		preview, err = s.previewPluginsLocked(ctx, actor, doc)
-	}
-	if err != nil {
-		return PreviewResult{}, err
-	}
-	if s.auditFn != nil {
-		s.auditFn(ctx, actor, "deployment.preview", "plugins", "", "success", nil)
-	}
-	return preview, nil
+	unlock := s.lockMutations()
+	preview, err := s.previewPluginsLocked(ctx, actor, doc)
+	unlock()
+	return s.finishPreview(ctx, actor, "plugins", preview, err)
 }
 
 func (s *Service) previewPluginsLocked(ctx context.Context, actor string, doc plugins.Document) (PreviewResult, error) {
-	topBytes, err := os.ReadFile(s.confPath)
+	body, parsed, err := s.readBrokerConfig()
 	if err != nil {
-		return PreviewResult{}, fmt.Errorf("read broker config: %w", err)
-	}
-	parsed, err := conf.ParseString(string(topBytes), s.confPath)
-	if err != nil {
-		return PreviewResult{}, fmt.Errorf("parse broker config: %w", err)
+		return PreviewResult{}, err
 	}
 
 	updated, changed, err := plugins.Apply(parsed, s.pluginCatalog, doc)
@@ -152,57 +134,7 @@ func (s *Service) previewPluginsLocked(ctx context.Context, actor string, doc pl
 		}
 		return PreviewResult{}, err
 	}
-	renderedBytes, err := updated.Render()
-	if err != nil {
-		return PreviewResult{}, fmt.Errorf("render broker config: %w", err)
-	}
-	rendered := string(renderedBytes)
-
-	diffStr, err := conf.Diff(s.confPath, s.confPath, topBytes, renderedBytes)
-	if err != nil {
-		return PreviewResult{}, fmt.Errorf("generate conf diff: %w", err)
-	}
-
-	// A plugin is loaded at start-up, so the change needs a restart. The
-	// classification only looks at the directives the revision actually
-	// changes, so an untouched restart required directive elsewhere does
-	// not block the apply.
-	reloadKind, requiresRestart := classifyChangedDirectives(changed, s.confCatalog)
-
-	baseHash := contentHash(string(topBytes))
-	renderedHash := contentHash(rendered)
-
-	revisionID, err := newRevisionID()
-	if err != nil {
-		return PreviewResult{}, err
-	}
-	changedList := strings.Join(changed, ",")
-	rev := &storage.BrokerConfigRevision{
-		ID:                revisionID,
-		Actor:             actor,
-		BaseConfHash:      baseHash,
-		RenderedConfHash:  renderedHash,
-		BasePath:          s.confPath,
-		ConfRendered:      rendered,
-		ChangedDirectives: &changedList,
-		CreatedAt:         time.Now().UTC(),
-	}
-	if err := s.brokerCfgStore.InsertBrokerConfigRevision(ctx, rev); err != nil {
-		return PreviewResult{}, fmt.Errorf("store plugin preview revision: %w", err)
-	}
-
-	return PreviewResult{
-		RevisionID:        revisionID,
-		Kind:              "plugins",
-		BaseConfHash:      baseHash,
-		RenderedConfHash:  renderedHash,
-		ConfDiff:          conf.RedactSecrets(diffStr),
-		ConfBody:          conf.RedactSecrets(rendered),
-		ReloadKind:        reloadKind,
-		RequiresRestart:   requiresRestart,
-		ChangedDirectives: changed,
-		HasChanges:        baseHash != renderedHash,
-	}, nil
+	return s.storeFormRevision(ctx, actor, "plugins", "plugin", body, updated, changed)
 }
 
 // ApplyPlugins applies a reviewed plugin revision and signals the broker.

@@ -77,25 +77,6 @@ func TestRenderAll_Empty(t *testing.T) {
 	}
 }
 
-func TestParseSpec_RoundTrip(t *testing.T) {
-	want, err := Render(tlsProdSpec())
-	if err != nil {
-		t.Fatalf("Render() error = %v", err)
-	}
-
-	parsed, err := ParseSpec(want)
-	if err != nil {
-		t.Fatalf("ParseSpec() error = %v", err)
-	}
-	got, err := Render(parsed)
-	if err != nil {
-		t.Fatalf("Render(parsed) error = %v", err)
-	}
-	if got != want {
-		t.Errorf("Render(ParseSpec(Render(spec))) = %q, want %q", got, want)
-	}
-}
-
 func TestNormalize_DefaultsBind(t *testing.T) {
 	spec := ListenerSpec{Port: 1883, Protocols: []Protocol{ProtocolMQTT}}
 

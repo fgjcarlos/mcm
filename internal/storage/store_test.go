@@ -380,8 +380,8 @@ func TestConcurrentBrokerEventWrites(t *testing.T) {
 	}
 }
 
-// TestSQLiteDSNWithSpecialPathCharacters verifies that SQLiteDSN and
-// SQLiteBackupDSN work correctly when the database path contains characters
+// TestSQLiteDSNWithSpecialPathCharacters verifies that SQLiteDSN works
+// correctly when the database path contains characters
 // that would corrupt plain "path?query" DSN parsing (spaces, question marks).
 // This ensures the file: URI form with url.PathEscape is used correctly.
 func TestSQLiteDSNWithSpecialPathCharacters(t *testing.T) {

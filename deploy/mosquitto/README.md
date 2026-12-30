@@ -53,9 +53,9 @@ The end-to-end flow on every successful deploy apply:
 2. The deploy service includes the service account and its baseline ACLs. It reuses the existing hash when it matches the configured password; otherwise it generates a new hash.
 3. `internal/mosquitto.DockerApplier` replaces each file atomically (temp + rename); the pair is not one atomic transaction. It writes into the named volume that Mosquitto mounts at `/mosquitto/config/`.
 4. `docker exec mcm-mosquitto kill -HUP 1` signals the broker to reload the passwd/acl without a container restart.
-5. MCM runs a healthcheck (`diagnostics.CheckMQTTConnectivity`) that does a real MQTT CONNECT/CONNACK exchange. If it fails, the deploy service reverts to the snapshot it took before applying and emits an audit event — see `internal/deploy/service.go` and the `TestApply_HealthcheckFailure_AuditAndFilesReverted` / `TestApply_RollbackFailure_AuditEmitted` tests.
+5. MCM verifies the running broker (`diagnostics.VerifyActive`): a real publish/subscribe round trip as a deployed user, a rejected unknown user and, when the policy denies something, a rejected subscription. If it fails, the deploy service reverts to the snapshot it took before applying and emits an audit event — see `internal/deploy/service.go` and the `TestApply_HealthcheckFailure_AuditAndFilesReverted` / `TestApply_RollbackFailure_AuditEmitted` tests.
 
-This flow is limited to password/ACL files, and a successful CONNECT does not verify ACL changes. Before replacing any file, the applier writes a recovery journal with fsynced backups; a failure after a partial write rolls the files back from that journal, and a failed rollback keeps the journal for the next start (`internal/mosquitto/applier.go`, `recovery.go`).
+This flow is limited to password/ACL files. Before replacing any file, the applier writes a recovery journal with fsynced backups; a failure after a partial write rolls the files back from that journal, and a failed rollback keeps the journal for the next start (`internal/mosquitto/applier.go`, `recovery.go`).
 
 #### Shared config ownership and listener restarts
 
@@ -153,7 +153,7 @@ services:
 
 `GET /readyz` pings SQLite and checks the broker monitor's connection state. It returns `200` when ready or `503` with `database unavailable` / `broker unavailable`. It does not run a fresh CONNECT/CONNACK probe or return a `phase` field.
 
-The deploy healthcheck internally uses `CheckMQTTConnectivity` for a real TCP/TLS/MQTT connection check. Its diagnostic message can distinguish those stages; exposing structured diagnostics in the UI/API is tracked in #306. Connectivity alone does not verify a configuration change.
+The deploy verification uses `diagnostics.VerifyActive`, which proves one granted and one denied topic, not the whole permission table.
 
 `/livez` and `/healthz` are process liveness endpoints; they do not check SQLite or Mosquitto.
 

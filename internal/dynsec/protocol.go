@@ -354,58 +354,6 @@ func ParseAnonymousGroup(data []byte) (string, error) {
 	return payload.Group.GroupName, nil
 }
 
-// ParseClient decodes the answer of getClient.
-func ParseClient(data []byte) (Client, error) {
-	var payload struct {
-		Client clientPayload `json:"client"`
-	}
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return Client{}, fmt.Errorf("decode client: %w", err)
-	}
-	return Client{
-		Username:        payload.Client.Username,
-		TextName:        payload.Client.TextName,
-		TextDescription: payload.Client.TextDescription,
-		ClientID:        payload.Client.ClientID,
-		Disabled:        payload.Client.Disabled,
-		Roles:           convertRoleRefs(payload.Client.Roles),
-		Groups:          convertGroupRefs(payload.Client.Groups),
-	}, nil
-}
-
-// ParseGroup decodes the answer of getGroup.
-func ParseGroup(data []byte) (Group, error) {
-	var payload struct {
-		Group groupPayload `json:"group"`
-	}
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return Group{}, fmt.Errorf("decode group: %w", err)
-	}
-	return Group{
-		GroupName:       payload.Group.GroupName,
-		TextName:        payload.Group.TextName,
-		TextDescription: payload.Group.TextDescription,
-		Roles:           convertRoleRefs(payload.Group.Roles),
-		Clients:         convertClientRefs(payload.Group.Clients),
-	}, nil
-}
-
-// ParseRole decodes the answer of getRole.
-func ParseRole(data []byte) (Role, error) {
-	var payload struct {
-		Role rolePayload `json:"role"`
-	}
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return Role{}, fmt.Errorf("decode role: %w", err)
-	}
-	return Role{
-		RoleName:        payload.Role.RoleName,
-		TextName:        payload.Role.TextName,
-		TextDescription: payload.Role.TextDescription,
-		ACLs:            convertACLs(payload.Role.ACLs),
-	}, nil
-}
-
 func convertRoleRefs(in []RoleRef) []RoleRef {
 	if in == nil {
 		return []RoleRef{}

@@ -1488,18 +1488,6 @@ func (a *App) requireRole(min auth.Role, next http.Handler) http.Handler {
 	})
 }
 
-func (a *App) optionalAuth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		header := strings.TrimSpace(r.Header.Get("Authorization"))
-		if strings.HasPrefix(header, "Bearer ") {
-			if claims, err := a.tokens.VerifyAt(strings.TrimSpace(strings.TrimPrefix(header, "Bearer ")), a.now().UTC()); err == nil {
-				r = r.WithContext(context.WithValue(r.Context(), currentUserContextKey, claims))
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
 // recordListenerAudit adapts listener lifecycle events to the application's audit store.
 func (a *App) recordListenerAudit(ctx context.Context, actor, action, resourceType, resourceID, result string, metadata []byte) {
 	if metadata == nil {

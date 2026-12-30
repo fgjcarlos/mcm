@@ -610,3 +610,37 @@ func TestListenerService_Apply_RejectsExternalChange(t *testing.T) {
 		t.Fatalf("Apply() of a new preview error = %v", err)
 	}
 }
+
+func TestListenerService_Apply_FailingRestoreReportsBothFailures(t *testing.T) {
+	for name, tt := range map[string]struct {
+		writeErr error
+		runner   ListenerRestartRunner
+		want     string
+	}{
+		"write": {
+			writeErr: errors.New("disk full"),
+			runner:   okRestartRunner{},
+			want:     "listener restart failed: write mosquitto.conf: disk full (restore also failed: read only)",
+		},
+		"restart": {
+			runner: failingRestartRunner{},
+			want:   "listener restart failed: restart failed (restore also failed: read only)",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := &fakeConfWriter{writeErr: tt.writeErr, restoreErr: errors.New("read only")}
+			svc := NewListenerService(newInMemoryListenerStore(nil), nil, tt.runner, nil,
+				WithListenerRevisionID(func() (string, error) { return "one", nil }),
+				WithListenerConfWriter(w),
+			)
+			preview, err := svc.Preview(context.Background(), []listeners.ListenerSpec{listenerSpec("one", 1883)}, PreviewOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = svc.Apply(context.Background(), preview.RevisionID, true)
+			if !errors.Is(err, ErrListenerRestartFailed) || err.Error() != tt.want {
+				t.Fatalf("Apply() error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
