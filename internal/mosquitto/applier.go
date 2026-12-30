@@ -151,6 +151,154 @@ func AtomicWriteConf(path, content string, perm os.FileMode) error {
 	return atomicWrite(path, content, perm)
 }
 
+// WriteThenActivate writes a new configuration and makes the broker use it.
+// A failure of either step hands its cause to restore, which puts the previous
+// configuration back and returns the error of the whole run. A failed write
+// restores too, because it may have replaced part of the configuration.
+func WriteThenActivate(write, activate func() error, restore func(cause error) error) error {
+	if err := write(); err != nil {
+		return restore(err)
+	}
+	if err := activate(); err != nil {
+		return restore(err)
+	}
+	return nil
+}
+
+// journaledApply is the durable ACL and password transaction of FileApplier
+// and DockerApplier, which differ in how they signal the broker.
+type journaledApply struct {
+	aclPath      string
+	passwdPath   string
+	afterReplace func(index int)
+	signalStage  string
+	signal       func() error
+	// resignal runs after a restore, because the signal that failed may
+	// have taken effect on the live broker.
+	resignal       func() error
+	cleanupWarning string
+}
+
+func (t journaledApply) run(ctx context.Context, req ApplyRequest) error {
+	// Stage 1: write every temp file and durably prepare the recovery
+	// journal (backups fsynced on disk) before any target is renamed
+	// (S16: prepare all files before replacing any). A failure here
+	// leaves the broker untouched and no journal behind.
+	staged, entries, journalPath, err := stageTransaction(ctx, t.aclPath, t.passwdPath, req)
+	if err != nil {
+		return err
+	}
+	files := append([]ACLFile{{Path: t.aclPath, Body: req.ACLBody, Snapshot: req.ACLSnapshot}}, req.ListenerACLFiles...)
+	cleanupStaged := func() {
+		for _, name := range staged {
+			cleanupTempFile(nil, name)
+		}
+	}
+
+	// Stage 2: the journal becomes durable in the "applying" phase
+	// before the first rename, so a crash at any later point restores.
+	if err := persistJournal(journalPath, recoveryJournal{Phase: "applying", Entries: entries}); err != nil {
+		cleanupStaged()
+		cleanupRecovery(entries)
+		_ = os.Remove(journalPath)
+		return fmt.Errorf("persist applying journal: %w", err)
+	}
+
+	var stage string
+	replace := func() error {
+		// Renames. A failure — or a request cancelled after a rename —
+		// triggers the internal rollback (S17/S18).
+		targets := make([]string, 0, len(files)+1)
+		for _, file := range files {
+			targets = append(targets, file.Path)
+		}
+		targets = append(targets, t.passwdPath)
+		for idx, target := range targets {
+			if err := commitStage(staged[idx], target); err != nil {
+				stage = "rename acl"
+				if idx == len(files) {
+					stage = "rename passwd"
+				}
+				return err
+			}
+			if t.afterReplace != nil {
+				t.afterReplace(idx)
+			}
+			if err := ctx.Err(); err != nil {
+				stage = "cancelled between renames"
+				return err
+			}
+		}
+		// Stage 3: remove the ACL files the deploy retired. A listener whose
+		// scoped rules are gone must not keep serving the access the operator
+		// removed, and MCM writes the broker-wide file into the listener
+		// again once the listener no longer declares its own.
+		for _, file := range req.RemovedACLFiles {
+			if err := os.Remove(file.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				stage = "remove acl"
+				return err
+			}
+		}
+		return nil
+	}
+	// Stage 4: signal the broker. If the reload fails after the files were
+	// already renamed, the broker may now be serving the new configuration
+	// — rollback from the journal backups and re-signal once (S17).
+	signal := func() error {
+		stage = t.signalStage
+		return t.signal()
+	}
+	if err := WriteThenActivate(replace, signal, func(cause error) error {
+		cleanupStaged()
+		return t.rollbackAfterPartialApply(stage, cause, files, req, journalPath, entries)
+	}); err != nil {
+		return err
+	}
+
+	// Stage 5: commit. The journal reaches "committed" durably before the
+	// apply is reported successful, then is removed together with the
+	// backups. A crash between the reload and here must NOT make the next
+	// startup restore a successful apply. A cleanup failure after a
+	// successful reload is logged and left for the next startup recovery
+	// (which only cleans a committed journal).
+	if err := completeJournal(journalPath, entries); err != nil {
+		slog.Warn(t.cleanupWarning, "error", err)
+	}
+	return nil
+}
+
+// rollbackAfterPartialApply restores both files from the journal backups
+// (same content as the provided snapshots) using a fresh bounded context
+// derived from context.Background(). This guarantees that a cancelled
+// request context cannot abort the rollback (issue #292, acceptance
+// criterion 3).
+//
+// On a successful restore the journal is dropped: the backups describe the
+// restored content, and keeping them would only cause a redundant startup
+// restore. The broker is then re-signaled ONCE, bounded, because the reload
+// that failed may have taken effect on the live broker (S17); a failed
+// re-signal is reported via ErrResignalFailed but does not undo the
+// restoration. When the restore itself fails the journal is KEPT so the
+// next process startup restores from the durably prepared backups (S19).
+//
+// Returns an error wrapping ErrApplyRestored when the restore succeeded
+// (plus ErrResignalFailed when the follow-up reload failed), or
+// ErrRollbackFailed when the restore also failed. In both cases the
+// underlying cause is also wrapped so callers can inspect it via errors.Is.
+func (t journaledApply) rollbackAfterPartialApply(stage string, cause error, files []ACLFile, req ApplyRequest, journalPath string, entries []recoveryEntry) error {
+	rollbackCtx, cancel := context.WithTimeout(context.Background(), internalRollbackTimeout)
+	defer cancel()
+
+	if err := rollbackFromSnapshot(rollbackCtx, files, req.RemovedACLFiles, t.passwdPath, req.PasswdSnapshot); err != nil {
+		return fmt.Errorf("%s: %w", stage, errors.Join(ErrRollbackFailed, cause, err))
+	}
+	cleanupJournal(journalPath, entries)
+	if resignalErr := t.resignal(); resignalErr != nil {
+		return fmt.Errorf("%s: %w", stage, errors.Join(ErrApplyRestored, cause, ErrResignalFailed, resignalErr))
+	}
+	return fmt.Errorf("%s: %w", stage, errors.Join(ErrApplyRestored, cause))
+}
+
 // FileApplier writes files directly to the filesystem and signals
 // Mosquitto to reload them. Two reload mechanisms are supported:
 //
@@ -328,117 +476,15 @@ func (f FileApplier) Apply(ctx context.Context, req ApplyRequest) error {
 	if f.PIDPath == "" && len(f.ReloadCommand) == 0 {
 		return ErrReloadNotSignaled
 	}
-
-	// Stage 1: write every temp file and durably prepare the recovery
-	// journal (backups fsynced on disk) before any target is renamed
-	// (S16: prepare all files before replacing any). A failure here
-	// leaves the broker untouched and no journal behind.
-	staged, entries, journalPath, err := stageTransaction(ctx, f.ACLPath, f.PasswdPath, req)
-	if err != nil {
-		return err
-	}
-	files := append([]ACLFile{{Path: f.ACLPath, Body: req.ACLBody, Snapshot: req.ACLSnapshot}}, req.ListenerACLFiles...)
-	cleanupStaged := func() {
-		for _, name := range staged {
-			cleanupTempFile(nil, name)
-		}
-	}
-	rollback := func(stage string, cause error) error {
-		cleanupStaged()
-		return f.rollbackAfterPartialApply(stage, cause, files, req, journalPath, entries)
-	}
-
-	// Stage 2: the journal becomes durable in the "applying" phase
-	// before the first rename, so a crash at any later point restores.
-	if err := persistJournal(journalPath, recoveryJournal{Phase: "applying", Entries: entries}); err != nil {
-		cleanupStaged()
-		cleanupRecovery(entries)
-		_ = os.Remove(journalPath)
-		return fmt.Errorf("persist applying journal: %w", err)
-	}
-
-	// Renames. A failure — or a request cancelled after a rename —
-	// triggers the internal rollback (S17/S18).
-	for idx, file := range files {
-		if err := commitStage(staged[idx], file.Path); err != nil {
-			return rollback("rename acl", err)
-		}
-		if f.afterReplace != nil {
-			f.afterReplace(idx)
-		}
-		if err := ctx.Err(); err != nil {
-			return rollback("cancelled between renames", err)
-		}
-	}
-	if err := commitStage(staged[len(files)], f.PasswdPath); err != nil {
-		return rollback("rename passwd", err)
-	}
-	if f.afterReplace != nil {
-		f.afterReplace(len(files))
-	}
-	if err := ctx.Err(); err != nil {
-		return rollback("cancelled between renames", err)
-	}
-
-	// Stage 3: remove the ACL files the deploy retired. A listener whose
-	// scoped rules are gone must not keep serving the access the operator
-	// removed, and MCM writes the broker-wide file into the listener
-	// again once the listener no longer declares its own.
-	for _, file := range req.RemovedACLFiles {
-		if err := os.Remove(file.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return rollback("remove acl", err)
-		}
-	}
-
-	// Stage 4: signal the broker. If the reload fails after the files were
-	// already renamed, the broker may now be serving the new configuration
-	// — rollback from the journal backups and re-signal once (S17).
-	if err := f.reloadBroker(); err != nil {
-		return rollback("signal reload", err)
-	}
-
-	// Stage 5: commit. The journal reaches "committed" durably before the
-	// apply is reported successful, then is removed together with the
-	// backups. A crash between the reload and here must NOT make the next
-	// startup restore a successful apply. A cleanup failure after a
-	// successful reload is logged and left for the next startup recovery
-	// (which only cleans a committed journal).
-	if err := completeJournal(journalPath, entries); err != nil {
-		slog.Warn("mosquitto: recovery journal cleanup after successful apply failed; next startup will clean it", "error", err)
-	}
-	return nil
-}
-
-// rollbackAfterPartialApply restores both files from the journal backups
-// (same content as the provided snapshots) using a fresh bounded context
-// derived from context.Background(). This guarantees that a cancelled
-// request context cannot abort the rollback (issue #292, acceptance
-// criterion 3).
-//
-// On a successful restore the journal is dropped: the backups describe the
-// restored content, and keeping them would only cause a redundant startup
-// restore. The broker is then re-signaled ONCE, bounded, because the reload
-// that failed may have taken effect on the live broker (S17); a failed
-// re-signal is reported via ErrResignalFailed but does not undo the
-// restoration. When the restore itself fails the journal is KEPT so the
-// next process startup restores from the durably prepared backups (S19).
-//
-// Returns an error wrapping ErrApplyRestored when the restore succeeded
-// (plus ErrResignalFailed when the follow-up reload failed), or
-// ErrRollbackFailed when the restore also failed. In both cases the
-// underlying cause is also wrapped so callers can inspect it via errors.Is.
-func (f FileApplier) rollbackAfterPartialApply(stage string, cause error, files []ACLFile, req ApplyRequest, journalPath string, entries []recoveryEntry) error {
-	rollbackCtx, cancel := context.WithTimeout(context.Background(), internalRollbackTimeout)
-	defer cancel()
-
-	if err := rollbackFromSnapshot(rollbackCtx, files, req.RemovedACLFiles, f.PasswdPath, req.PasswdSnapshot); err != nil {
-		return fmt.Errorf("%s: %w", stage, errors.Join(ErrRollbackFailed, cause, err))
-	}
-	cleanupJournal(journalPath, entries)
-	if resignalErr := f.reloadBroker(); resignalErr != nil {
-		return fmt.Errorf("%s: %w", stage, errors.Join(ErrApplyRestored, cause, ErrResignalFailed, resignalErr))
-	}
-	return fmt.Errorf("%s: %w", stage, errors.Join(ErrApplyRestored, cause))
+	return journaledApply{
+		aclPath:        f.ACLPath,
+		passwdPath:     f.PasswdPath,
+		afterReplace:   f.afterReplace,
+		signalStage:    "signal reload",
+		signal:         f.reloadBroker,
+		resignal:       f.reloadBroker,
+		cleanupWarning: "mosquitto: recovery journal cleanup after successful apply failed; next startup will clean it",
+	}.run(ctx, req)
 }
 
 // signalReload reads the PID file and sends SIGHUP.
@@ -542,81 +588,25 @@ func (d DockerApplier) Apply(ctx context.Context, req ApplyRequest) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
-	staged, entries, journalPath, err := stageTransaction(ctx, d.ACLPath, d.PasswdPath, req)
-	if err != nil {
-		return err
-	}
-	files := append([]ACLFile{{Path: d.ACLPath, Body: req.ACLBody, Snapshot: req.ACLSnapshot}}, req.ListenerACLFiles...)
-	cleanupStaged := func() {
-		for _, name := range staged {
-			cleanupTempFile(nil, name)
-		}
-	}
-	rollback := func(stage string, cause error) error {
-		cleanupStaged()
-		return d.rollbackAfterPartialApply(stage, cause, files, req, journalPath, entries)
-	}
-
-	if err := persistJournal(journalPath, recoveryJournal{Phase: "applying", Entries: entries}); err != nil {
-		cleanupStaged()
-		cleanupRecovery(entries)
-		_ = os.Remove(journalPath)
-		return fmt.Errorf("persist applying journal: %w", err)
-	}
-
-	for idx, file := range files {
-		if err := commitStage(staged[idx], file.Path); err != nil {
-			return rollback("rename acl", err)
-		}
-		if err := ctx.Err(); err != nil {
-			return rollback("cancelled between renames", err)
-		}
-	}
-	if err := commitStage(staged[len(files)], d.PasswdPath); err != nil {
-		return rollback("rename passwd", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return rollback("cancelled between renames", err)
-	}
-
-	for _, file := range req.RemovedACLFiles {
-		if err := os.Remove(file.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return rollback("remove acl", err)
-		}
-	}
-
-	if _, err := d.Runner.Run(ctx, "docker", "exec", d.ContainerName, "kill", "-HUP", "1"); err != nil {
-		return rollback("docker exec", err)
-	}
-	if err := completeJournal(journalPath, entries); err != nil {
-		slog.Warn("mosquitto: recovery journal cleanup after successful docker apply failed; next startup will clean it", "error", err)
-	}
-	return nil
-}
-
-// rollbackAfterPartialApply is the DockerApplier counterpart of
-// FileApplier.rollbackAfterPartialApply; same semantics, including the
-// journal cleanup on a successful restore, the single bounded re-signal
-// after restoring, and keeping the journal when the restore fails.
-func (d DockerApplier) rollbackAfterPartialApply(stage string, cause error, files []ACLFile, req ApplyRequest, journalPath string, entries []recoveryEntry) error {
-	rollbackCtx, cancel := context.WithTimeout(context.Background(), internalRollbackTimeout)
-	defer cancel()
-
-	if err := rollbackFromSnapshot(rollbackCtx, files, req.RemovedACLFiles, d.PasswdPath, req.PasswdSnapshot); err != nil {
-		return fmt.Errorf("%s: %w", stage, errors.Join(ErrRollbackFailed, cause, err))
-	}
-	cleanupJournal(journalPath, entries)
-	// One bounded re-signal so the live broker matches the restored disk
-	// state (S17); a docker-exec failure here is reported, not retried.
-	resignalRunner := d.Runner
-	if resignalRunner == nil {
-		resignalRunner = ExecRunner{}
-	}
-	if _, resignalErr := resignalRunner.Run(context.Background(), "docker", "exec", d.ContainerName, "kill", "-HUP", "1"); resignalErr != nil {
-		return fmt.Errorf("%s: %w", stage, errors.Join(ErrApplyRestored, cause, ErrResignalFailed, resignalErr))
-	}
-	return fmt.Errorf("%s: %w", stage, errors.Join(ErrApplyRestored, cause))
+	return journaledApply{
+		aclPath:     d.ACLPath,
+		passwdPath:  d.PasswdPath,
+		signalStage: "docker exec",
+		signal: func() error {
+			_, err := d.Runner.Run(ctx, "docker", "exec", d.ContainerName, "kill", "-HUP", "1")
+			return err
+		},
+		// A docker-exec failure here is reported, not retried.
+		resignal: func() error {
+			runner := d.Runner
+			if runner == nil {
+				runner = ExecRunner{}
+			}
+			_, err := runner.Run(context.Background(), "docker", "exec", d.ContainerName, "kill", "-HUP", "1")
+			return err
+		},
+		cleanupWarning: "mosquitto: recovery journal cleanup after successful docker apply failed; next startup will clean it",
+	}.run(ctx, req)
 }
 
 // ReloadBrokerOnly signals the broker to reload its configuration via

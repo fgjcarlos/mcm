@@ -1182,24 +1182,10 @@ func (s *Service) Preview(ctx context.Context, actor string) (PreviewResult, err
 	if s.deployCfg.Mode == "" {
 		return PreviewResult{}, ErrDeployDisabled
 	}
-	var (
-		preview PreviewResult
-		err     error
-	)
-	if s.mutationCoordinator != nil {
-		s.mutationCoordinator.LockMutations()
-		preview, err = s.previewLocked(ctx, actor)
-		s.mutationCoordinator.UnlockMutations()
-	} else {
-		preview, err = s.previewLocked(ctx, actor)
-	}
-	if err != nil {
-		return PreviewResult{}, err
-	}
-	if s.auditFn != nil {
-		s.auditFn(ctx, actor, "deployment.preview", "deployment", "", "success", nil)
-	}
-	return preview, nil
+	unlock := s.lockMutations()
+	preview, err := s.previewLocked(ctx, actor)
+	unlock()
+	return s.finishPreview(ctx, actor, "deployment", preview, err)
 }
 
 func (s *Service) previewLocked(ctx context.Context, actor string) (PreviewResult, error) {
@@ -2441,24 +2427,10 @@ func (s *Service) previewBrokerConfig(ctx context.Context, actor string, draft *
 		return PreviewResult{}, fmt.Errorf("broker-config store is not configured")
 	}
 
-	var (
-		preview PreviewResult
-		err     error
-	)
-	if s.mutationCoordinator != nil {
-		s.mutationCoordinator.LockMutations()
-		preview, err = s.previewBrokerConfigLocked(ctx, actor, draft)
-		s.mutationCoordinator.UnlockMutations()
-	} else {
-		preview, err = s.previewBrokerConfigLocked(ctx, actor, draft)
-	}
-	if err != nil {
-		return PreviewResult{}, err
-	}
-	if s.auditFn != nil {
-		s.auditFn(ctx, actor, "deployment.preview", "broker_config", "", "success", nil)
-	}
-	return preview, nil
+	unlock := s.lockMutations()
+	preview, err := s.previewBrokerConfigLocked(ctx, actor, draft)
+	unlock()
+	return s.finishPreview(ctx, actor, "broker_config", preview, err)
 }
 
 // ApplyBrokerConfig applies the immutable preview revision and signals
