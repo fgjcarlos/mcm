@@ -51,7 +51,7 @@ task test
 
 ### End-to-end scripts
 
-`scripts/e2e-*.sh` and `scripts/quickstart-smoke.sh` need Docker and the `mcm:dev` image. Each one runs in its own Compose project (`mcm-e2e-<name>`, API on `127.0.0.1:18080`) and can be run beside the development stack, one at a time.
+`scripts/e2e-*.sh` and `scripts/quickstart-smoke.sh` need Docker and the `mcm:dev` image. Each one runs in its own Compose project (`mcm-e2e-<name>`, API on `127.0.0.1:18080`) and can be run beside the development stack, one at a time. The steps they share (the `.env` guard, waiting for MCM, login, authenticated requests and teardown) live in `scripts/lib-e2e.sh`, so fix them there.
 
 `e2e-broker-settings.sh`, `e2e-broker-tls.sh` and `e2e-listeners.sh` drive a stack that is already up. Start it with the same name (`source scripts/lib-e2e-stack.sh; use_e2e_stack broker-settings; docker compose up -d`) and pass `MCM_AUTH_TOKEN`; the matching job in `.github/workflows/ci.yml` shows each full setup.
 

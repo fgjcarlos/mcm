@@ -37,16 +37,10 @@
 # Required: docker (compose v2), curl, jq. Installs jq if missing.
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
-# The MCM container reaches the Docker daemon through the host's socket
-# group. The image bakes the conventional GID at build time, but the
-# socket of this host (and of a CI runner) can live under another GID.
-# shellcheck source=lib-docker-host-gid.sh
-source "${REPO_ROOT}/scripts/lib-docker-host-gid.sh"
+# shellcheck source=lib-e2e.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib-e2e.sh"
+# The MCM container reaches the Docker daemon through the host's socket group.
 export_docker_host_gid
-source "${REPO_ROOT}/scripts/lib-e2e-admin.sh"
-source "${REPO_ROOT}/scripts/lib-e2e-stack.sh"
 use_e2e_stack broker-config
 
 COMPOSE="docker compose"
@@ -54,8 +48,6 @@ PORT="$MCM_PORT"
 HOST_URL="http://localhost:${PORT}"
 
 LIVE_URL="${HOST_URL}/livez"
-LOGIN_URL="${HOST_URL}/api/v1/auth/login"
-BROKER_CONFIG_URL="${HOST_URL}/api/v1/broker/config"
 
 WAIT_SECONDS="${E2E_BROKER_CONFIG_WAIT_SECONDS:-180}"
 SETTLE_SECONDS="${E2E_BROKER_CONFIG_SETTLE_SECONDS:-3}"
@@ -74,25 +66,13 @@ cleanup() {
     # underlying apply error survives in job output (down -v would remove
     # it). The dump is best-effort and never masks the original failure.
     if [ "$rc" -ne 0 ]; then
-        $COMPOSE logs mcm --tail 100 >&2 || true
+        e2e_logs mcm --tail 100
     fi
-    $COMPOSE down -v >/dev/null 2>&1 || true
+    e2e_down
 }
 trap cleanup EXIT
 
-if ! command -v jq >/dev/null 2>&1; then
-    echo "--- e2e-broker-config: installing jq ---"
-    if command -v apt-get >/dev/null 2>&1; then
-        sudo apt-get update -qq && sudo apt-get install -y -qq jq
-    elif command -v dnf >/dev/null 2>&1; then
-        sudo dnf install -y jq
-    elif command -v apk >/dev/null 2>&1; then
-        sudo apk add --no-cache jq
-    else
-        echo "Cannot install jq: no supported package manager found" >&2
-        exit 1
-    fi
-fi
+e2e_ensure_jq e2e-broker-config
 
 e2e_admin_provisioning
 
@@ -102,27 +82,16 @@ echo "--- e2e-broker-config: compose up (ConfigDir=${MCM_MOSQUITTO_CONFIG_DIR}) 
 $COMPOSE up -d --no-build
 
 echo "--- e2e-broker-config: waiting for /livez (up to ${WAIT_SECONDS}s) ---"
-deadline=$(( $(date +%s) + WAIT_SECONDS ))
-while true; do
-    if curl -fsS "$LIVE_URL" >/dev/null 2>&1; then
-        echo "livez OK"
-        break
-    fi
-    if [ "$(date +%s)" -ge "$deadline" ]; then
-        echo "timed out waiting for /livez" >&2
-        $COMPOSE logs mcm --tail 50 >&2 || true
-        exit 1
-    fi
-    sleep 3
-done
-
-BOOTSTRAP_PASSWORD="$MCM_BOOTSTRAP_ADMIN_PASSWORD"
+if ! e2e_wait_until "$WAIT_SECONDS" 3 e2e_is_up "$LIVE_URL" && ! e2e_is_up "$LIVE_URL"; then
+    echo "timed out waiting for /livez" >&2
+    e2e_logs mcm --tail 50
+    exit 1
+fi
+echo "livez OK"
 
 login_body="$(mktemp)"
-login_code="$(curl -sS -o "$login_body" -w '%{http_code}' \
-    -X POST "$LOGIN_URL" \
-    -H 'Content-Type: application/json' \
-    -d "{\"username\":\"admin\",\"password\":\"${BOOTSTRAP_PASSWORD}\"}")"
+login_code="$(e2e_login_request "$HOST_URL" "$MCM_BOOTSTRAP_ADMIN_PASSWORD" \
+    -o "$login_body" -w '%{http_code}')"
 TOKEN="$(jq -r '.token // .access_token // .jwt // empty' "$login_body")"
 rm -f "$login_body"
 if [ "$login_code" != "200" ] || [ -z "$TOKEN" ]; then
@@ -131,59 +100,11 @@ if [ "$login_code" != "200" ] || [ -z "$TOKEN" ]; then
 fi
 echo "login OK"
 
-# --- Recent MFA -----------------------------------------------------------
-# Sensitive operations require a recent, session-bound MFA proof. The
-# helper enrolls TOTP for the authenticated account (fresh stacks only),
-# confirms it, and exchanges an unused time step for the proof.
-read -r MFA_TOKEN MFA_PROOF <<<"$("${REPO_ROOT}/scripts/mfa-step-up.sh" "$HOST_URL" "$TOKEN")"
-if [ -z "$MFA_PROOF" ]; then
-    echo "could not obtain a recent MFA proof" >&2
-    exit 1
-fi
-echo "recent MFA proof acquired"
-
-
-auth_curl() {
-    local method="$1" path="$2" body="${3:-}"
-    if [ -n "$body" ]; then
-        curl -sS -X "$method" "${HOST_URL}${path}" \
-            -H "Authorization: Bearer ${TOKEN}" \
-            -H 'Content-Type: application/json' \
-            -d "$body"
-    else
-        curl -sS -X "$method" "${HOST_URL}${path}" \
-            -H "Authorization: Bearer ${TOKEN}"
-    fi
-}
-
-# apply_curl performs an apply with the recent-MFA proof that sensitive
-# operations require.
-apply_curl() {
-    local path="$1" body="$2"
-    curl -sS -X POST "${HOST_URL}${path}" \
-        -H "Authorization: Bearer ${MFA_TOKEN}" \
-        -H "X-MCM-MFA: ${MFA_PROOF}" \
-        -H 'Content-Type: application/json' \
-        -d "$body"
-}
+e2e_require_mfa
 
 # mfa_curl performs any method with the recent-MFA proof that the sensitive
-# operations require. The proof is bound to the session that requested it,
-# so the request runs as the operator the helper created.
-mfa_curl() {
-    local method="$1" path="$2" body="${3:-}"
-    if [ -n "$body" ]; then
-        curl -sS -X "$method" "${HOST_URL}${path}" \
-            -H "Authorization: Bearer ${MFA_TOKEN}" \
-            -H "X-MCM-MFA: ${MFA_PROOF}" \
-            -H 'Content-Type: application/json' \
-            -d "$body"
-    else
-        curl -sS -X "$method" "${HOST_URL}${path}" \
-            -H "Authorization: Bearer ${MFA_TOKEN}" \
-            -H "X-MCM-MFA: ${MFA_PROOF}"
-    fi
-}
+# operations require, as the operator the proof is bound to.
+mfa_curl() { e2e_curl "$MFA_TOKEN" "$MFA_PROOF" "$1" "$HOST_URL$2" "${3:-}"; }
 
 echo "--- invariant 2: GET /broker/config ---"
 config_resp="$(auth_curl GET /api/v1/broker/config)"
@@ -227,7 +148,7 @@ echo "--- invariant 5+6: POST /broker/config/apply, verify on-disk hash ---"
 # (the file IS rewritten regardless of whether Mosquitto picks up
 # restart-required directives from SIGHUP alone). The apply carries the
 # recent-MFA proof the sensitive operations require.
-apply_resp="$(apply_curl /api/v1/broker/config/apply \
+apply_resp="$(mfa_curl POST /api/v1/broker/config/apply \
     "{\"revision_id\":\"${revision_id}\",\"force\":true,\"adopt\":true}")"
 apply_status="$(jq -r '.status // empty' <<<"$apply_resp")"
 apply_message="$(jq -r '.message // empty' <<<"$apply_resp")"
@@ -270,7 +191,7 @@ echo "drift detected: new base hash ${drift_base:0:12}"
 
 echo "--- invariant 8: apply the drift revision (adopt=true) ---"
 # Same restart-required rationale as invariant 5; see the comment there.
-drift_apply="$(apply_curl /api/v1/broker/config/apply \
+drift_apply="$(mfa_curl POST /api/v1/broker/config/apply \
     "{\"revision_id\":\"${drift_revision}\",\"force\":true,\"adopt\":true}")"
 drift_status="$(jq -r '.status // empty' <<<"$drift_apply")"
 case "$drift_status" in
@@ -298,11 +219,8 @@ for target in "GET /api/v1/broker/config/copy" "POST /api/v1/broker/config/revis
     method="${target%% *}"
     path="${target#* }"
     body_file="$(mktemp)"
-    status="$(curl -sS -o "$body_file" -w '%{http_code}' \
-        -X "$method" "${HOST_URL}${path}" \
-        -H "Authorization: Bearer ${TOKEN}" \
-        -H 'Content-Type: application/json' \
-        -d '{}' || echo "000")"
+    status="$(e2e_curl "$TOKEN" '' "$method" "${HOST_URL}${path}" '{}' \
+        -o "$body_file" -w '%{http_code}' || echo "000")"
     if [ "$status" != "403" ]; then
         echo "${method} ${path} without a proof returned ${status}: $(cat "$body_file")" >&2
         exit 1
@@ -317,10 +235,8 @@ echo "recovery and copies are refused without a proof"
 
 echo "--- invariant 11: export and re-import a configuration copy ---"
 copy_body="$(mktemp)"
-copy_status="$(curl -sS -o "$copy_body" -w '%{http_code}' \
-    -X GET "${HOST_URL}/api/v1/broker/config/copy" \
-    -H "Authorization: Bearer ${MFA_TOKEN}" \
-    -H "X-MCM-MFA: ${MFA_PROOF}" || echo "000")"
+copy_status="$(e2e_curl "$MFA_TOKEN" "$MFA_PROOF" GET "${HOST_URL}/api/v1/broker/config/copy" '' \
+    -o "$copy_body" -w '%{http_code}' || echo "000")"
 if [ "$copy_status" != "200" ]; then
     echo "copy export returned ${copy_status}: $(cat "$copy_body")" >&2
     exit 1
@@ -351,12 +267,7 @@ for leak in 'mcm/healthcheck' '$7$' '$2b$'; do
 done
 # A copy whose hash does not match its body is refused.
 invalid_copy="$(jq -c '.hash = "0000000000000000000000000000000000000000000000000000000000000000"' <"$copy_body")"
-invalid_status="$(curl -sS -o /dev/null -w '%{http_code}' \
-    -X POST "${HOST_URL}/api/v1/broker/config/copy" \
-    -H "Authorization: Bearer ${MFA_TOKEN}" \
-    -H "X-MCM-MFA: ${MFA_PROOF}" \
-    -H 'Content-Type: application/json' \
-    -d "$invalid_copy" || echo "000")"
+invalid_status="$(e2e_post_json_mfa /api/v1/broker/config/copy "$invalid_copy" /dev/null || echo "000")"
 if [ "$invalid_status" != "422" ]; then
     echo "a corrupted copy returned ${invalid_status}, want 422" >&2
     exit 1

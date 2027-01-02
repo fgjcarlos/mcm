@@ -20,13 +20,8 @@
 # broker, so a host-side check cannot prove that TLS is live.
 set -euo pipefail
 
-readonly GREEN='\033[0;32m'
-readonly RED='\033[0;31m'
-readonly YELLOW='\033[0;33m'
-readonly RESET='\033[0m'
-
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "${REPO_ROOT}/scripts/lib-e2e-stack.sh"
+# shellcheck source=lib-e2e.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib-e2e.sh"
 use_e2e_stack broker-tls
 MCM_BASE_URL="${MCM_BASE_URL:-http://127.0.0.1:${MCM_PORT}}"
 MCM_E2E_TLS_PORT="${MCM_E2E_TLS_PORT:-8883}"
@@ -38,10 +33,9 @@ MCM_MOSQUITTO_USERNAME="${MCM_MOSQUITTO_USERNAME:-admin}"
 MCM_MOSQUITTO_PASSWORD="${MCM_MOSQUITTO_PASSWORD:-mcm-dev-broker-password}"
 export MCM_MOSQUITTO_USERNAME MCM_MOSQUITTO_PASSWORD
 
-if [[ -z "${MCM_AUTH_TOKEN:-}" ]]; then
-    printf '%b\n' "${RED}✗ MCM_AUTH_TOKEN is required${RESET}" >&2
-    exit 1
-fi
+[[ -n "${MCM_AUTH_TOKEN:-}" ]] || fail 'MCM_AUTH_TOKEN is required'
+HOST_URL="$MCM_BASE_URL"
+TOKEN="$MCM_AUTH_TOKEN"
 
 if ! command -v openssl >/dev/null 2>&1; then
     printf '%b\n' "${RED}✗ openssl is required to build the certificate material${RESET}" >&2
@@ -54,15 +48,12 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 
 STEP=0
-TMP_FILES=()
 TMP_DIRS=()
 
 cleanup() {
     local exit_code=$?
-    local file directory
-    for file in "${TMP_FILES[@]}"; do
-        rm -f "$file"
-    done
+    local directory
+    e2e_remove_tmp_files
     for directory in "${TMP_DIRS[@]}"; do
         rm -rf "$directory"
     done
@@ -75,20 +66,6 @@ pass() {
     printf '%b\n' "${GREEN}✓ step ${STEP}: $1${RESET}"
 }
 
-fail() {
-    printf '%b\n' "${RED}✗ $1${RESET}" >&2
-    exit 1
-}
-
-skip() {
-    printf '%b\n' "${YELLOW}SKIP: $1${RESET}"
-}
-
-response_file() {
-    RESPONSE_FILE="$(mktemp)"
-    TMP_FILES+=("$RESPONSE_FILE")
-}
-
 work_dir() {
     local directory
     directory="$(mktemp -d)"
@@ -97,15 +74,9 @@ work_dir() {
 }
 
 wait_for_ready() {
-    local deadline=$((SECONDS + 60))
-    while (( SECONDS < deadline )); do
-        if curl -fsS "${MCM_BASE_URL}/readyz" >/dev/null 2>&1; then
-            pass 'wait for MCM to become ready'
-            return
-        fi
-        sleep 1
-    done
-    fail "MCM did not become ready at ${MCM_BASE_URL}/readyz within 60 seconds"
+    e2e_wait_until 60 1 e2e_is_up "${MCM_BASE_URL}/readyz" \
+        || fail "MCM did not become ready at ${MCM_BASE_URL}/readyz within 60 seconds"
+    pass 'wait for MCM to become ready'
 }
 
 post_json_file() {
@@ -119,46 +90,20 @@ post_json_file() {
         --data-binary "@${payload_file}" || printf '000'
 }
 
-post_json() {
-    local endpoint="$1"
-    local payload="$2"
-    local output="$3"
-    curl -sS -o "$output" -w '%{http_code}' \
-        -X POST "${MCM_BASE_URL}${endpoint}" \
-        -H "Authorization: Bearer ${MCM_AUTH_TOKEN}" \
-        -H 'Content-Type: application/json' \
-        -d "$payload" || printf '000'
-}
+post_json() { e2e_post_json "$@" || printf '000'; }
+get_json() { e2e_get_json "$@" || printf '000'; }
 
 # post_json_mfa sends a request that needs a recent MFA proof. A proof lasts
 # five minutes and this script runs longer, so every call takes a fresh one
 # from scripts/mfa-step-up.sh. The proof is bound to the session that
 # requested it, so the request runs as the operator the helper created.
 post_json_mfa() {
-    local endpoint="$1"
-    local payload="$2"
-    local output="$3"
-    local mfa_token mfa_proof
-    read -r mfa_token mfa_proof <<<"$("${REPO_ROOT}/scripts/mfa-step-up.sh" "$MCM_BASE_URL" "$MCM_AUTH_TOKEN")"
-    if [[ -z "$mfa_proof" ]]; then
+    if ! e2e_mfa_step_up "$MCM_BASE_URL" "$MCM_AUTH_TOKEN"; then
         printf '%b\n' "${RED}✗ could not obtain a recent MFA proof${RESET}" >&2
         printf '000'
         return
     fi
-    curl -sS -o "$output" -w '%{http_code}' \
-        -X POST "${MCM_BASE_URL}${endpoint}" \
-        -H "Authorization: Bearer ${mfa_token}" \
-        -H "X-MCM-MFA: ${mfa_proof}" \
-        -H 'Content-Type: application/json' \
-        -d "$payload" || printf '000'
-}
-
-get_json() {
-    local endpoint="$1"
-    local output="$2"
-    curl -sS -o "$output" -w '%{http_code}' \
-        -H "Authorization: Bearer ${MCM_AUTH_TOKEN}" \
-        "${MCM_BASE_URL}${endpoint}" || printf '000'
+    e2e_post_json_mfa "$@" || printf '000'
 }
 
 # generate_material builds a certificate authority, a server certificate and a

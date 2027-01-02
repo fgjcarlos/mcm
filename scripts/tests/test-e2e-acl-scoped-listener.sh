@@ -47,16 +47,10 @@
 # jq on the fly if missing.
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-
-# The MCM container reaches the Docker daemon through the host's socket
-# group. The image bakes the conventional GID at build time, but the
-# socket of this host (and of a CI runner) can live under another GID.
-# shellcheck source=../lib-docker-host-gid.sh
-source "${REPO_ROOT}/scripts/lib-docker-host-gid.sh"
+# shellcheck source=../lib-e2e.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../lib-e2e.sh"
+# The MCM container reaches the Docker daemon through the host's socket group.
 export_docker_host_gid
-source "${REPO_ROOT}/scripts/lib-e2e-admin.sh"
-source "${REPO_ROOT}/scripts/lib-e2e-stack.sh"
 
 # The Compose override: it declares the listener ports and MCM reads it to
 # discover the ports of the broker. The e2e overlay replaces what is published.
@@ -68,7 +62,6 @@ HOST_URL="http://localhost:${PORT}"
 
 HEALTH_URL="${HOST_URL}/healthz"
 LIVE_URL="${HOST_URL}/livez"
-LOGIN_URL="${HOST_URL}/api/v1/auth/login"
 
 # The wait budget for the stack: the compose healthcheck on mcm uses
 # start_period=15s, retries=3, interval=30s — 60s+ cold.
@@ -94,19 +87,6 @@ SCOPED_TOPIC="${E2E_ACL_SCOPE_TOPIC:-e2e/scope/scoped}"
 
 COMPOSE=(docker compose)
 
-GREEN='\033[0;32m'
-RED='\033[0;31m'
-RESET='\033[0m'
-
-pass() {
-    printf '%b\n' "${GREEN}✓ step $1: $2${RESET}"
-}
-
-fail() {
-    printf '%b\n' "${RED}✗ $1${RESET}" >&2
-    exit 1
-}
-
 # The body of the last response. It is kept in a file because the helper
 # runs in a command substitution, where a variable assignment would not
 # reach the caller.
@@ -115,25 +95,13 @@ BODY_FILE="$(mktemp)"
 cleanup() {
     local exit_code=$?
     printf '%s\n' "--- e2e-acl-scoped-listener: tearing down (exit=$exit_code) ---"
-    (cd "$REPO_ROOT" && "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1) || true
+    e2e_down --remove-orphans
     rm -f "$OVERRIDE_FILE" "$BODY_FILE"
     exit "$exit_code"
 }
 trap cleanup EXIT
 
-if ! command -v jq >/dev/null 2>&1; then
-    echo "--- e2e-acl-scoped-listener: installing jq ---"
-    if command -v apt-get >/dev/null 2>&1; then
-        sudo apt-get update -qq && sudo apt-get install -y -qq jq
-    elif command -v dnf >/dev/null 2>&1; then
-        sudo dnf install -y jq
-    elif command -v apk >/dev/null 2>&1; then
-        sudo apk add --no-cache jq
-    else
-        echo "Cannot install jq: no supported package manager found" >&2
-        exit 1
-    fi
-fi
+e2e_ensure_jq e2e-acl-scoped-listener
 
 if ! command -v docker >/dev/null 2>&1; then
     echo "Docker is required for the scoped listener e2e" >&2
@@ -167,46 +135,22 @@ export MCM_MOSQUITTO_CONFIG_DIR=/var/lib/mosquitto-config
 
 # The stack starts from a clean slate with explicit test-only admin credentials.
 e2e_admin_provisioning
-"${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+e2e_down --remove-orphans
 
 echo "--- e2e-acl-scoped-listener: up (image already loaded) ---"
 "${COMPOSE[@]}" up -d --no-build
 
 echo "--- e2e-acl-scoped-listener: waiting for /livez (${WAIT_SECONDS}s budget) ---"
-ready=0
-for i in $(seq 1 "$WAIT_SECONDS"); do
-    if curl -fsS "$LIVE_URL" >/dev/null 2>&1; then
-        echo "livez ready after ${i}s"
-        ready=1
-        break
-    fi
-    sleep 1
-done
-if [ "$ready" -ne 1 ]; then
-    echo "MCM did not become live within ${WAIT_SECONDS}s" >&2
-    "${COMPOSE[@]}" logs --no-color mcm >&2 || true
-    "${COMPOSE[@]}" logs --no-color mosquitto >&2 || true
+if ! e2e_wait_live "$LIVE_URL" "$WAIT_SECONDS"; then
+    e2e_logs --no-color mcm
+    e2e_logs --no-color mosquitto
     exit 1
 fi
-if ! curl -fsS "$HEALTH_URL" >/dev/null; then
-    echo "healthz did not return 200" >&2
-    exit 1
-fi
+e2e_require_healthz "$HEALTH_URL"
 pass 1 'the stack is up'
 
-ADMIN_PASSWORD="$MCM_BOOTSTRAP_ADMIN_PASSWORD"
-
 echo "--- e2e-acl-scoped-listener: POST /api/v1/auth/login ---"
-login_code="$(curl -sS -o "$BODY_FILE" -w '%{http_code}' \
-    -X POST "$LOGIN_URL" \
-    -H 'Content-Type: application/json' \
-    -d "{\"username\":\"admin\",\"password\":\"${ADMIN_PASSWORD}\"}" || echo "000")"
-if [ "$login_code" != "200" ]; then
-    echo "login failed with HTTP $login_code:" >&2
-    cat "$BODY_FILE" >&2
-    exit 1
-fi
-TOKEN="$(jq -r '.token // .access_token // .jwt // empty' "$BODY_FILE")"
+e2e_admin_login "$MCM_BOOTSTRAP_ADMIN_PASSWORD"
 if [ -z "$TOKEN" ]; then
     echo "login returned 200 but no token field was present" >&2
     exit 1
@@ -219,38 +163,14 @@ pass 2 'the operator is authenticated'
 # for the proof; the apply then runs as that operator, because the proof is
 # bound to the session that requested it. The bootstrap operator keeps its
 # plain login, so the other steps of this script are unaffected.
-read -r MFA_TOKEN MFA_PROOF <<<"$("${REPO_ROOT}/scripts/mfa-step-up.sh" "$HOST_URL" "$TOKEN")"
-if [ -z "$MFA_PROOF" ]; then
-    echo "could not obtain a recent MFA proof" >&2
-    exit 1
-fi
-echo "recent MFA proof acquired"
+e2e_require_mfa
 
 # post_json sends a request and writes the response body into $BODY_FILE.
 # It returns the HTTP status code.
-post_json() {
-    local path="$1"
-    local body="$2"
-    curl -sS -o "$BODY_FILE" -w '%{http_code}' \
-        -X POST "${HOST_URL}${path}" \
-        -H "Authorization: Bearer ${TOKEN}" \
-        -H 'Content-Type: application/json' \
-        -d "$body" || echo "000"
-}
+post_json() { e2e_post_json "$1" "$2" "$BODY_FILE" || echo "000"; }
 
-# post_json_mfa sends a request that needs a recent MFA proof. The proof is
-# bound to the session that requested it, so the request runs as the
-# dedicated operator the helper creates.
-post_json_mfa() {
-    local path="$1"
-    local body="$2"
-    curl -sS -o "$BODY_FILE" -w '%{http_code}' \
-        -X POST "${HOST_URL}${path}" \
-        -H "Authorization: Bearer ${MFA_TOKEN}" \
-        -H "X-MCM-MFA: ${MFA_PROOF}" \
-        -H 'Content-Type: application/json' \
-        -d "$body" || echo "000"
-}
+# post_json_mfa sends a request that needs a recent MFA proof.
+post_json_mfa() { e2e_post_json_mfa "$1" "$2" "$BODY_FILE" || echo "000"; }
 
 # apply_listener_configuration previews and applies the given listener
 # specs. It fails when the broker refuses the change.
@@ -275,7 +195,7 @@ apply_listener_configuration() {
     if [ "$code" != "200" ]; then
         echo "the listener apply failed with HTTP ${code}:" >&2
         cat "$BODY_FILE" >&2
-        "${COMPOSE[@]}" logs --no-color mosquitto >&2 || true
+        e2e_logs --no-color mosquitto
         return 1
     fi
     return 0

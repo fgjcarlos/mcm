@@ -5,16 +5,10 @@
 # including explicit $SYS metrics, application traffic and broker-owned logs.
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
-# The MCM container reaches the Docker daemon through the host's socket
-# group. The image bakes the conventional GID at build time, but the
-# socket of this host (and of a CI runner) can live under another GID.
-# shellcheck source=lib-docker-host-gid.sh
-source "${REPO_ROOT}/scripts/lib-docker-host-gid.sh"
+# shellcheck source=lib-e2e.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib-e2e.sh"
+# The MCM container reaches the Docker daemon through the host's socket group.
 export_docker_host_gid
-source "${REPO_ROOT}/scripts/lib-e2e-admin.sh"
-source "${REPO_ROOT}/scripts/lib-e2e-stack.sh"
 use_e2e_stack broker-observability
 
 HOST_URL="http://127.0.0.1:${MCM_PORT}"
@@ -32,14 +26,12 @@ cleanup() {
     if [ -n "${login_file:-}" ]; then
         rm -f "$login_file"
     fi
-    docker compose down -v >/dev/null 2>&1 || true
+    e2e_down
     exit "$rc"
 }
 trap cleanup EXIT
 
-for tool in curl jq docker; do
-    command -v "$tool" >/dev/null 2>&1 || { echo "Required tool is unavailable: $tool" >&2; exit 2; }
-done
+e2e_require_tools curl jq docker
 
 e2e_admin_provisioning
 
@@ -50,25 +42,15 @@ echo "--- e2e-broker-observability: compose up ---"
 docker compose up -d --no-build
 
 echo "--- waiting for MCM (up to ${WAIT_SECONDS}s) ---"
-deadline=$((SECONDS + WAIT_SECONDS))
-while (( SECONDS < deadline )); do
-    if curl -fsS "${HOST_URL}/livez" >/dev/null 2>&1; then
-        break
-    fi
-    sleep 2
-done
-if ! curl -fsS "${HOST_URL}/livez" >/dev/null 2>&1; then
+e2e_wait_until "$WAIT_SECONDS" 2 e2e_is_up "${HOST_URL}/livez" || true
+if ! e2e_is_up "${HOST_URL}/livez"; then
     echo "MCM did not become live at ${HOST_URL}/livez within ${WAIT_SECONDS}s" >&2
     exit 1
 fi
 
-BOOTSTRAP_PASSWORD="$MCM_BOOTSTRAP_ADMIN_PASSWORD"
 login_file="$(mktemp)"
-trap cleanup EXIT
-login_code="$(curl -sS -o "$login_file" -w '%{http_code}' \
-    -X POST "${HOST_URL}/api/v1/auth/login" \
-    -H 'Content-Type: application/json' \
-    -d "{\"username\":\"admin\",\"password\":\"${BOOTSTRAP_PASSWORD}\"}")"
+login_code="$(e2e_login_request "$HOST_URL" "$MCM_BOOTSTRAP_ADMIN_PASSWORD" \
+    -o "$login_file" -w '%{http_code}')"
 TOKEN="$(jq -r '.token // .access_token // .jwt // empty' "$login_file")"
 rm -f "$login_file"
 if [ "$login_code" != '200' ] || [ -z "$TOKEN" ]; then
@@ -77,15 +59,8 @@ if [ "$login_code" != '200' ] || [ -z "$TOKEN" ]; then
 fi
 echo "authenticated as bootstrap operator"
 
-request() {
-    local endpoint="$1" output="$2"
-    curl -sS -o "$output" -w '%{http_code}' "${HOST_URL}${endpoint}" \
-        -H "Authorization: Bearer ${TOKEN}"
-}
-
-# A request WITHOUT an Authorization header. It must not reuse the token
-# helper above: an empty token argument would fall back to the operator
-# token and would silently test the authenticated path.
+# A request WITHOUT an Authorization header, so it cannot reuse the
+# authenticated helpers of lib-e2e.sh.
 request_unauthenticated() {
     local endpoint="$1" output="$2"
     curl -sS -o "$output" -w '%{http_code}' "${HOST_URL}${endpoint}"
@@ -99,7 +74,7 @@ if [ "$unauth_code" != '401' ]; then
 fi
 echo "unauthenticated diagnostics refused (401)"
 
-code="$(request "$DIAGNOSTICS_PATH" "$response_file")"
+code="$(e2e_get_json "$DIAGNOSTICS_PATH" "$response_file")"
 if [ "$code" != '200' ]; then
     echo "authenticated diagnostics returned HTTP ${code}: $(<"$response_file")" >&2
     exit 1
@@ -114,7 +89,7 @@ fi
 deadline=$((SECONDS + 45))
 sys_seen=false
 while (( SECONDS < deadline )); do
-    code="$(request "$DIAGNOSTICS_PATH" "$response_file")"
+    code="$(e2e_get_json "$DIAGNOSTICS_PATH" "$response_file")"
     if [ "$code" = '200' ] && jq -e '
         .broker_sys.available == true
         and (.broker_sys.metrics["broker/clients/connected"].value | tonumber >= 1)
@@ -147,7 +122,7 @@ echo "waiting for application publish to reach observed traffic"
 deadline=$((SECONDS + 30))
 observed=false
 while (( SECONDS < deadline )); do
-    code="$(request "$DIAGNOSTICS_PATH" "$response_file")"
+    code="$(e2e_get_json "$DIAGNOSTICS_PATH" "$response_file")"
     if [ "$code" = '200' ] && jq -e --arg topic "$TEST_TOPIC" --argjson before "$before_count" '
         .sources.observed_traffic.message_count > $before
         and any(.sources.observed_traffic.top_topics[]?; .name == $topic)
@@ -169,7 +144,7 @@ echo "application publish counted; observed topics exclude \$SYS"
 deadline=$((SECONDS + WAIT_SECONDS))
 log_seen=false
 while (( SECONDS < deadline )); do
-    code="$(request "$DIAGNOSTICS_PATH" "$response_file")"
+    code="$(e2e_get_json "$DIAGNOSTICS_PATH" "$response_file")"
     if [ "$code" = '200' ] && jq -e --arg client "$TEST_CLIENT" '
         .sources.broker_logs.available == true
         and any(.sources.broker_logs.entries[]?; .kind == "client_connected" and .client_id == $client and (.message | contains("New client connected")))
@@ -193,7 +168,7 @@ fi
 echo "Mosquitto log line ingested; MCM and internal metric source notes are present"
 
 for query in 'severity=verbose' 'limit=201' 'limit=0'; do
-    code="$(request "${DIAGNOSTICS_PATH}?${query}" "$response_file")"
+    code="$(e2e_get_json "${DIAGNOSTICS_PATH}?${query}" "$response_file")"
     if [ "$code" != '400' ]; then
         echo "invalid diagnostics query '${query}' returned HTTP ${code}, want 400: $(<"$response_file")" >&2
         exit 1

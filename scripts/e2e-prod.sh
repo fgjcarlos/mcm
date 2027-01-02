@@ -17,18 +17,12 @@
 # taken on this host.
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib-e2e.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib-e2e.sh"
 cd "$REPO_ROOT"
-# shellcheck source=lib-e2e-admin.sh
-source scripts/lib-e2e-admin.sh
 
-for tool in docker curl jq openssl; do
-    command -v "$tool" >/dev/null || { echo "Required tool is unavailable: $tool" >&2; exit 2; }
-done
-if [ -f .env ]; then
-    echo "Refusing to run: .env exists in repo root. Remove it before running the e2e prod test." >&2
-    exit 1
-fi
+e2e_require_tools docker curl jq openssl
+e2e_refuse_env_file "Refusing to run: .env exists in repo root. Remove it before running the e2e prod test."
 
 export COMPOSE_FILE="$REPO_ROOT/docker-compose.prod.yml"
 export COMPOSE_PROJECT_NAME=mcm-e2e-prod
@@ -45,10 +39,10 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 cleanup() {
     local exit_code=$?
     if [ "$exit_code" -ne 0 ]; then
-        docker compose logs --no-color --tail 60 >&2 || true
+        e2e_logs --no-color --tail 60
     fi
     step "tearing down (exit=$exit_code)"
-    docker compose down -v --remove-orphans >/dev/null 2>&1 || true
+    e2e_down --remove-orphans
     rm -rf "$WORK"
     exit "$exit_code"
 }
@@ -71,11 +65,7 @@ e2e_admin_provisioning
 trap cleanup EXIT
 
 wait_ready() {
-    for _ in $(seq 1 90); do
-        curl -fsS "$HOST_URL/readyz" >/dev/null 2>&1 && return
-        sleep 1
-    done
-    fail 'MCM did not become ready'
+    e2e_poll 90 1 e2e_is_up "$HOST_URL/readyz" || fail 'MCM did not become ready'
 }
 
 # api METHOD PATH EXPECTED_CODE [BODY_FILE] leaves the response in $WORK/out.
@@ -89,8 +79,7 @@ api() {
 }
 
 sign_in() {
-    AUTH_TOKEN="$(curl -fsS "$HOST_URL/api/v1/auth/login" -H 'Content-Type: application/json' \
-        -d "{\"username\":\"admin\",\"password\":\"$MCM_BOOTSTRAP_ADMIN_PASSWORD\"}" | jq -r '.token // empty')"
+    AUTH_TOKEN="$(e2e_login_request "$HOST_URL" "$MCM_BOOTSTRAP_ADMIN_PASSWORD" -f | jq -r '.token // empty')"
     [ -n "$AUTH_TOKEN" ] || fail 'the administrator could not sign in'
 }
 

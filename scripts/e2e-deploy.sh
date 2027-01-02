@@ -41,29 +41,15 @@
 # jq on the fly if missing.
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
-# The MCM container reaches the Docker daemon through the host's socket
-# group. The image bakes the conventional GID at build time, but the
-# socket of this host (and of a CI runner) can live under another GID.
-# shellcheck source=lib-docker-host-gid.sh
-source "${REPO_ROOT}/scripts/lib-docker-host-gid.sh"
+# shellcheck source=lib-e2e.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib-e2e.sh"
+# The MCM container reaches the Docker daemon through the host's socket group.
 export_docker_host_gid
-source "${REPO_ROOT}/scripts/lib-e2e-admin.sh"
-source "${REPO_ROOT}/scripts/lib-e2e-stack.sh"
 use_e2e_stack deploy
 
 COMPOSE="docker compose"
 PORT="$MCM_PORT"
 HOST_URL="http://localhost:${PORT}"
-
-HEALTH_URL="${HOST_URL}/healthz"
-LIVE_URL="${HOST_URL}/livez"
-LOGIN_URL="${HOST_URL}/api/v1/auth/login"
-MQTT_USERS_URL="${HOST_URL}/api/v1/mqtt-users"
-ACLS_URL="${HOST_URL}/api/v1/acls"
-DEPLOY_PREVIEW_URL="${HOST_URL}/api/v1/deployments/preview"
-DEPLOY_APPLY_URL="${HOST_URL}/api/v1/deployments/apply"
 
 # Wait budget (seconds). The compose healthcheck on mcm uses
 # start_period=15s, retries=3, interval=30s — easily 60s+ cold. We
@@ -84,34 +70,19 @@ E2E_FORBIDDEN_TOPIC="${E2E_FORBIDDEN_TOPIC:-e2e/test/forbidden}"
 cleanup() {
     local exit_code=$?
     echo "--- e2e-deploy: tearing down (exit=$exit_code) ---"
-    (cd "$REPO_ROOT" && $COMPOSE down -v --remove-orphans >/dev/null 2>&1) || true
+    e2e_down --remove-orphans
     exit "$exit_code"
 }
 
 # Make sure jq is available. The CI image does not ship jq by default
 # and `set -u` would catch its absence below.
-if ! command -v jq >/dev/null 2>&1; then
-    echo "--- e2e-deploy: installing jq ---"
-    if command -v apt-get >/dev/null 2>&1; then
-        sudo apt-get update -qq && sudo apt-get install -y -qq jq
-    elif command -v dnf >/dev/null 2>&1; then
-        sudo dnf install -y jq
-    elif command -v apk >/dev/null 2>&1; then
-        sudo apk add --no-cache jq
-    else
-        echo "Cannot install jq: no supported package manager found" >&2
-        exit 1
-    fi
-fi
+e2e_ensure_jq e2e-deploy
 
 cd "$REPO_ROOT"
 
 # Sanity: require a clean repo so a leftover .env from a real operator
 # does not silently mask a Compose regression.
-if [ -f ".env" ]; then
-    echo "Refusing to run: .env exists in repo root. Remove it before running the e2e deploy test." >&2
-    exit 1
-fi
+e2e_refuse_env_file "Refusing to run: .env exists in repo root. Remove it before running the e2e deploy test."
 
 # Only from here on: a refusal above must not tear down the stack (and the
 # volumes) of the operator.
@@ -133,87 +104,31 @@ echo "--- e2e-deploy: up (isolated test admin, image already loaded) ---"
 $COMPOSE up -d --no-build
 
 echo "--- e2e-deploy: waiting for /livez (${WAIT_SECONDS}s budget) ---"
-ready=0
-for i in $(seq 1 "$WAIT_SECONDS"); do
-    if curl -fsS "$LIVE_URL" >/dev/null 2>&1; then
-        echo "livez ready after ${i}s"
-        ready=1
-        break
-    fi
-    sleep 1
-done
-if [ "$ready" -ne 1 ]; then
-    echo "MCM did not become live within ${WAIT_SECONDS}s" >&2
+if ! e2e_wait_live "${HOST_URL}/livez" "$WAIT_SECONDS"; then
     echo "--- mcm logs ---" >&2
-    $COMPOSE logs --no-color mcm >&2 || true
+    e2e_logs --no-color mcm
     echo "--- mosquitto logs ---" >&2
-    $COMPOSE logs --no-color mosquitto >&2 || true
+    e2e_logs --no-color mosquitto
     exit 1
 fi
 
-if ! curl -fsS "$HEALTH_URL" >/dev/null; then
-    echo "healthz did not return 200" >&2
-    exit 1
-fi
+e2e_require_healthz "${HOST_URL}/healthz"
 echo "healthz OK"
 
-ADMIN_PASSWORD="$MCM_BOOTSTRAP_ADMIN_PASSWORD"
-
 echo "--- e2e-deploy: POST /api/v1/auth/login ---"
-login_body="$(mktemp)"
-login_code="$(curl -sS -o "$login_body" -w '%{http_code}' \
-    -X POST "$LOGIN_URL" \
-    -H 'Content-Type: application/json' \
-    -d "{\"username\":\"admin\",\"password\":\"${ADMIN_PASSWORD}\"}" || echo "000")"
-if [ "$login_code" != "200" ]; then
-    echo "login failed with HTTP $login_code:" >&2
-    cat "$login_body" >&2
-    rm -f "$login_body"
-    exit 1
-fi
+e2e_admin_login "$MCM_BOOTSTRAP_ADMIN_PASSWORD"
 
-TOKEN="$(jq -r '.token // .access_token // .jwt // empty' "$login_body")"
-rm -f "$login_body"
-
-# --- Recent MFA -----------------------------------------------------------
-# Sensitive operations require a recent, session-bound MFA proof. The
-# helper enrolls TOTP for the authenticated account (fresh stacks only),
-# confirms it, and exchanges an unused time step for the proof.
-read -r MFA_TOKEN MFA_PROOF <<<"$("${REPO_ROOT}/scripts/mfa-step-up.sh" "$HOST_URL" "$TOKEN")"
-if [ -z "$MFA_PROOF" ]; then
-    echo "could not obtain a recent MFA proof" >&2
-    exit 1
-fi
-echo "recent MFA proof acquired"
+e2e_require_mfa
 if [ -z "$TOKEN" ]; then
     echo "login returned 200 but no token field was present" >&2
     exit 1
 fi
 echo "login OK, token length=${#TOKEN}"
 
-auth_curl() {
-    # $1 = method, $2 = path, $3 = body (or empty). Writes response to stdout.
-    local method="$1"
-    local path="$2"
-    local body="${3:-}"
-    if [ -n "$body" ]; then
-        curl -sS -X "$method" "$HOST_URL$path" \
-            -H "Authorization: Bearer ${TOKEN}" \
-            -H 'Content-Type: application/json' \
-            -d "$body"
-    else
-        curl -sS -X "$method" "$HOST_URL$path" \
-            -H "Authorization: Bearer ${TOKEN}"
-    fi
-}
-
 echo "--- e2e-deploy: POST /api/v1/mqtt-users (create ${E2E_USER}) ---"
 mqtt_user_body="$(mktemp)"
-user_code="$(curl -sS -o "$mqtt_user_body" -w '%{http_code}' \
-    -X POST "$MQTT_USERS_URL" \
-    -H "Authorization: Bearer ${TOKEN}" \
-    -H 'Content-Type: application/json' \
-    -d "{\"username\":\"${E2E_USER}\"}" || echo "000")"
+user_code="$(e2e_post_json /api/v1/mqtt-users \
+    "{\"username\":\"${E2E_USER}\"}" "$mqtt_user_body" || echo "000")"
 if [ "$user_code" != "201" ]; then
     echo "create mqtt-user failed with HTTP $user_code:" >&2
     cat "$mqtt_user_body" >&2
@@ -232,11 +147,8 @@ echo "mqtt-user OK: id=${USER_ID}, password length=${#USER_PASSWORD}"
 
 echo "--- e2e-deploy: POST /api/v1/acls (grant ${E2E_USER} on ${E2E_ALLOWED_TOPIC}) ---"
 acl_body="$(mktemp)"
-acl_code="$(curl -sS -o "$acl_body" -w '%{http_code}' \
-    -X POST "$ACLS_URL" \
-    -H "Authorization: Bearer ${TOKEN}" \
-    -H 'Content-Type: application/json' \
-    -d "{\"principal\":\"${E2E_USER}\",\"topic_filter\":\"${E2E_ALLOWED_TOPIC}\",\"permission\":\"readwrite\"}" || echo "000")"
+acl_code="$(e2e_post_json /api/v1/acls \
+    "{\"principal\":\"${E2E_USER}\",\"topic_filter\":\"${E2E_ALLOWED_TOPIC}\",\"permission\":\"readwrite\"}" "$acl_body" || echo "000")"
 if [ "$acl_code" != "201" ]; then
     echo "create acl failed with HTTP $acl_code:" >&2
     cat "$acl_body" >&2
@@ -248,9 +160,7 @@ echo "acl OK"
 
 echo "--- e2e-deploy: POST /api/v1/deployments/preview ---"
 preview_body="$(mktemp)"
-preview_code="$(curl -sS -o "$preview_body" -w '%{http_code}' \
-    -X POST "$DEPLOY_PREVIEW_URL" \
-    -H "Authorization: Bearer ${TOKEN}" || echo "000")"
+preview_code="$(e2e_post_json /api/v1/deployments/preview '' "$preview_body" || echo "000")"
 if [ "$preview_code" != "200" ]; then
     echo "deploy preview failed with HTTP $preview_code:" >&2
     cat "$preview_body" >&2
@@ -272,17 +182,13 @@ echo "preview OK, has_changes=true"
 
 echo "--- e2e-deploy: POST /api/v1/deployments/apply ---"
 apply_body="$(mktemp)"
-apply_code="$(curl -sS -o "$apply_body" -w '%{http_code}' \
-    -X POST "$DEPLOY_APPLY_URL" \
-    -H "X-MCM-MFA: ${MFA_PROOF}" \
-    -H "Authorization: Bearer ${MFA_TOKEN}" \
-    -H 'Content-Type: application/json' \
-    -d "{\"revision_id\":\"${REVISION_ID}\"}" || echo "000")"
+apply_code="$(e2e_post_json_mfa /api/v1/deployments/apply \
+    "{\"revision_id\":\"${REVISION_ID}\"}" "$apply_body" || echo "000")"
 if [ "$apply_code" != "200" ]; then
     echo "deploy apply failed with HTTP $apply_code:" >&2
     cat "$apply_body" >&2
     echo "--- mcm logs ---" >&2
-    $COMPOSE logs --no-color mcm >&2 || true
+    e2e_logs --no-color mcm
     rm -f "$apply_body"
     exit 1
 fi

@@ -41,16 +41,10 @@
 #   1  any invariant failed (see the failing step's stderr).
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
-# The MCM container reaches the Docker daemon through the host's socket
-# group. The image bakes the conventional GID at build time, but the
-# socket of this host (and of a CI runner) can live under another GID.
-# shellcheck source=lib-docker-host-gid.sh
-source "${REPO_ROOT}/scripts/lib-docker-host-gid.sh"
+# shellcheck source=lib-e2e.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib-e2e.sh"
+# The MCM container reaches the Docker daemon through the host's socket group.
 export_docker_host_gid
-source "${REPO_ROOT}/scripts/lib-e2e-admin.sh"
-source "${REPO_ROOT}/scripts/lib-e2e-stack.sh"
 use_e2e_stack recovery
 
 COMPOSE="docker compose"
@@ -68,30 +62,15 @@ cleanup() {
     local exit_code=$?
     echo "--- e2e-recovery: tearing down (exit=$exit_code) ---"
     rm -f "$ARCHIVE_PATH" || true
-    (cd "$REPO_ROOT" && $COMPOSE down -v --remove-orphans >/dev/null 2>&1) || true
+    e2e_down --remove-orphans
     exit "$exit_code"
 }
 
-if ! command -v jq >/dev/null 2>&1; then
-    echo "--- e2e-recovery: installing jq ---"
-    if command -v apt-get >/dev/null 2>&1; then
-        sudo apt-get update -qq && sudo apt-get install -y -qq jq
-    elif command -v dnf >/dev/null 2>&1; then
-        sudo dnf install -y jq
-    elif command -v apk >/dev/null 2>&1; then
-        sudo apk add --no-cache jq
-    else
-        echo "Cannot install jq: no supported package manager found" >&2
-        exit 1
-    fi
-fi
+e2e_ensure_jq e2e-recovery
 
 cd "$REPO_ROOT"
 
-if [ -f ".env" ]; then
-    echo "Refusing to run: .env exists in repo root. Remove it before running the e2e recovery test." >&2
-    exit 1
-fi
+e2e_refuse_env_file "Refusing to run: .env exists in repo root. Remove it before running the e2e recovery test."
 
 # Only from here on: a refusal above must not tear down the stack (and the
 # volumes) of the operator.
@@ -103,71 +82,29 @@ echo "--- e2e-recovery: phase 1 (initial setup) ---"
 # Start from a CLEAN stack; phase 4 wipes it again to prove restore semantics.
 e2e_admin_provisioning
 ADMIN_PASSWORD_ORIG="$MCM_BOOTSTRAP_ADMIN_PASSWORD"
-$COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
+e2e_down --remove-orphans
 $COMPOSE up -d --no-build
 
 echo "--- e2e-recovery: waiting for /livez (${WAIT_SECONDS}s budget) ---"
-ready=0
-for i in $(seq 1 "$WAIT_SECONDS"); do
-    if curl -fsS "${HOST_URL}/livez" >/dev/null 2>&1; then
-        echo "livez ready after ${i}s"
-        ready=1
-        break
-    fi
-    sleep 1
-done
-if [ "$ready" -ne 1 ]; then
-    echo "MCM did not become live within ${WAIT_SECONDS}s" >&2
-    $COMPOSE logs --no-color mcm >&2 || true
+if ! e2e_wait_live "${HOST_URL}/livez" "$WAIT_SECONDS"; then
+    e2e_logs --no-color mcm
     exit 1
 fi
 
 echo "using isolated original admin fixture"
 
-auth_curl() {
-    local method="$1" path="$2" body="${3:-}"
-    if [ -n "$body" ]; then
-        curl -sS -X "$method" "$HOST_URL$path" \
-            -H "Authorization: Bearer ${TOKEN}" \
-            -H 'Content-Type: application/json' \
-            -d "$body"
-    else
-        curl -sS -X "$method" "$HOST_URL$path" \
-            -H "Authorization: Bearer ${TOKEN}"
-    fi
-}
-
-login() {
-    local body="$1"
-    curl -sS -X POST "${HOST_URL}/api/v1/auth/login" \
-        -H 'Content-Type: application/json' \
-        -d "$body"
-}
-
-TOKEN="$(login "{\"username\":\"admin\",\"password\":\"${ADMIN_PASSWORD_ORIG}\"}" | jq -r .token)"
+TOKEN="$(e2e_login_request "$HOST_URL" "$ADMIN_PASSWORD_ORIG" | jq -r .token)"
 if [ -z "$TOKEN" ]; then
     echo "Initial login failed" >&2
     exit 1
 fi
 
-# --- Recent MFA -----------------------------------------------------------
-# Sensitive operations require a recent, session-bound MFA proof. The
-# helper enrolls TOTP for the authenticated account (fresh stacks only),
-# confirms it, and exchanges an unused time step for the proof.
-read -r MFA_TOKEN MFA_PROOF <<<"$("${REPO_ROOT}/scripts/mfa-step-up.sh" "$HOST_URL" "$TOKEN")"
-if [ -z "$MFA_PROOF" ]; then
-    echo "could not obtain a recent MFA proof" >&2
-    exit 1
-fi
-echo "recent MFA proof acquired"
+e2e_require_mfa
 
 echo "--- e2e-recovery: create ${RECOVERY_USER} + ACL + apply ---"
 USER_BODY="$(mktemp)"
-USER_CODE="$(curl -sS -o "$USER_BODY" -w '%{http_code}' \
-    -X POST "${HOST_URL}/api/v1/mqtt-users" \
-    -H "Authorization: Bearer ${TOKEN}" \
-    -H 'Content-Type: application/json' \
-    -d "{\"username\":\"${RECOVERY_USER}\"}" || echo "000")"
+USER_CODE="$(e2e_post_json /api/v1/mqtt-users \
+    "{\"username\":\"${RECOVERY_USER}\"}" "$USER_BODY" || echo "000")"
 if [ "$USER_CODE" != "201" ]; then
     echo "create user failed: HTTP $USER_CODE" >&2
     cat "$USER_BODY" >&2
@@ -178,11 +115,8 @@ RECOVERY_USER_PASSWORD="$(jq -r .password "$USER_BODY")"
 rm -f "$USER_BODY"
 
 ACL_BODY="$(mktemp)"
-ACL_CODE="$(curl -sS -o "$ACL_BODY" -w '%{http_code}' \
-    -X POST "${HOST_URL}/api/v1/acls" \
-    -H "Authorization: Bearer ${TOKEN}" \
-    -H 'Content-Type: application/json' \
-    -d "{\"principal\":\"${RECOVERY_USER}\",\"topic_filter\":\"${ALLOWED_TOPIC}\",\"permission\":\"readwrite\"}" || echo "000")"
+ACL_CODE="$(e2e_post_json /api/v1/acls \
+    "{\"principal\":\"${RECOVERY_USER}\",\"topic_filter\":\"${ALLOWED_TOPIC}\",\"permission\":\"readwrite\"}" "$ACL_BODY" || echo "000")"
 if [ "$ACL_CODE" != "201" ] && [ "$ACL_CODE" != "200" ]; then
     echo "create acl failed: HTTP $ACL_CODE" >&2
     cat "$ACL_BODY" >&2
@@ -198,12 +132,8 @@ if [ -z "$REVISION_ID" ]; then
 fi
 
 APPLY_BODY="$(mktemp)"
-APPLY_CODE="$(curl -sS -o "$APPLY_BODY" -w '%{http_code}' \
-    -X POST "${HOST_URL}/api/v1/deployments/apply" \
-    -H "X-MCM-MFA: ${MFA_PROOF}" \
-    -H "Authorization: Bearer ${MFA_TOKEN}" \
-    -H 'Content-Type: application/json' \
-    -d "{\"revision_id\":\"${REVISION_ID}\"}" || echo "000")"
+APPLY_CODE="$(e2e_post_json_mfa /api/v1/deployments/apply \
+    "{\"revision_id\":\"${REVISION_ID}\"}" "$APPLY_BODY" || echo "000")"
 if [ "$APPLY_CODE" != "200" ]; then
     echo "apply returned HTTP $APPLY_CODE (expected 200)" >&2
     cat "$APPLY_BODY" >&2
@@ -246,13 +176,9 @@ echo "--- e2e-recovery: phase 4 (re-up empty stack) ---"
 e2e_admin_provisioning e2e-recovery-fresh-password-5678
 ADMIN_PASSWORD_NEW="$MCM_BOOTSTRAP_ADMIN_PASSWORD"
 $COMPOSE up -d --no-build
-for i in $(seq 1 "$WAIT_SECONDS"); do
-    if curl -fsS "${HOST_URL}/livez" >/dev/null 2>&1; then
-        echo "livez ready after ${i}s (fresh empty DB)"
-        break
-    fi
-    sleep 1
-done
+if e2e_poll "$WAIT_SECONDS" 1 e2e_is_up "${HOST_URL}/livez"; then
+    echo "livez ready after ${E2E_ATTEMPT}s (fresh empty DB)"
+fi
 sleep 2
 
 # Confirm the post-wipe fixture is distinct, then prove it replaced the
@@ -261,12 +187,12 @@ if [ "$ADMIN_PASSWORD_NEW" = "$ADMIN_PASSWORD_ORIG" ]; then
     echo "Fresh admin fixture must differ from the restored admin" >&2
     exit 1
 fi
-FRESH_LOGIN="$(login "{\"username\":\"admin\",\"password\":\"${ADMIN_PASSWORD_NEW}\"}")"
+FRESH_LOGIN="$(e2e_login_request "$HOST_URL" "$ADMIN_PASSWORD_NEW")"
 if ! printf '%s' "$FRESH_LOGIN" | jq -e '.token' >/dev/null; then
     echo "Fresh admin fixture did not authenticate after wipe" >&2
     exit 1
 fi
-OLD_LOGIN_ON_FRESH="$(login "{\"username\":\"admin\",\"password\":\"${ADMIN_PASSWORD_ORIG}\"}")"
+OLD_LOGIN_ON_FRESH="$(e2e_login_request "$HOST_URL" "$ADMIN_PASSWORD_ORIG")"
 if printf '%s' "$OLD_LOGIN_ON_FRESH" | jq -e '.token' >/dev/null; then
     echo "Original admin unexpectedly authenticated after volume wipe" >&2
     exit 1
@@ -298,13 +224,9 @@ bash scripts/restore.sh --confirm --overwrite "$ARCHIVE_PATH"
 # (it reads files only on SIGHUP / restart). Phase 6 brings the
 # broker back in sync by restarting it.
 $COMPOSE restart mcm
-for i in $(seq 1 "$WAIT_SECONDS"); do
-    if curl -fsS "${HOST_URL}/livez" >/dev/null 2>&1; then
-        echo "mcm restarted after restore, livez ready after ${i}s"
-        break
-    fi
-    sleep 1
-done
+if e2e_poll "$WAIT_SECONDS" 1 e2e_is_up "${HOST_URL}/livez"; then
+    echo "mcm restarted after restore, livez ready after ${E2E_ATTEMPT}s"
+fi
 sleep 2
 
 # Restart the broker so it reads the restored passwd + acl. The
@@ -315,13 +237,9 @@ sleep 2
 # `systemctl restart mosquitto` after restore.
 echo "--- e2e-recovery: restart mosquitto so it reads restored passwd/acl ---"
 $COMPOSE restart mosquitto
-for i in $(seq 1 "$WAIT_SECONDS"); do
-    if $COMPOSE ps mosquitto 2>/dev/null | grep -q "(healthy)"; then
-        echo "mosquitto healthy after restart, ${i}s"
-        break
-    fi
-    sleep 1
-done
+if e2e_poll "$WAIT_SECONDS" 1 e2e_mosquitto_healthy; then
+    echo "mosquitto healthy after restart, ${E2E_ATTEMPT}s"
+fi
 sleep "$RELOAD_SETTLE_SECONDS"
 
 # --- 6. Verify -----------------------------------------------------------------
@@ -332,7 +250,7 @@ echo "--- e2e-recovery: phase 6 (verify) ---"
 # (8) The original fixture admin must work — proves .bootstrap.json +
 #     SQLite were faithfully restored.
 echo "--- verifying old admin login restored (original JWT secret) ---"
-RESTORED_LOGIN="$(login "{\"username\":\"admin\",\"password\":\"${ADMIN_PASSWORD_ORIG}\"}")"
+RESTORED_LOGIN="$(e2e_login_request "$HOST_URL" "$ADMIN_PASSWORD_ORIG")"
 if ! echo "$RESTORED_LOGIN" | grep -q '"token"'; then
     echo "FAIL: original admin password no longer authenticates after restore" >&2
     echo "response: $RESTORED_LOGIN" >&2
@@ -347,8 +265,7 @@ echo "old admin login OK after restore"
 
 # (9) The user created in phase 1 must exist with the ORIGINAL password.
 echo "--- verifying ${RECOVERY_USER} still present with original password ---"
-USER_LIST="$(curl -sS -X GET "${HOST_URL}/api/v1/mqtt-users?q=${RECOVERY_USER}" \
-    -H "Authorization: Bearer ${RESTORED_TOKEN}")"
+USER_LIST="$(e2e_curl "$RESTORED_TOKEN" '' GET "${HOST_URL}/api/v1/mqtt-users?q=${RECOVERY_USER}" '')"
 if ! echo "$USER_LIST" | jq -r '.users[] | select(.username=="'"$RECOVERY_USER"'") | .username' | grep -q "$RECOVERY_USER"; then
     echo "FAIL: ${RECOVERY_USER} no longer exists after restore" >&2
     echo "list: $USER_LIST" >&2
